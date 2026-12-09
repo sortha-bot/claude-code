@@ -1,10 +1,10 @@
-import { test, expect, beforeEach, afterEach } from 'bun:test'
+import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../server/store'
 import { Api } from '../server/api'
-import { Bridge } from '../server/bridge'
+import { Bridge, formatContent } from '../server/bridge'
 
 type Req = { method: string; path: string; token: string | null; body: any }
 type Handler = (req: Req) => Response | Promise<Response>
@@ -217,4 +217,15 @@ test('api: pair, reply and error mapping', async () => {
   expect((await api.reply('gone', 'x').catch(e => e)).status).toBe(404)
   await expect(api.typing('t')).rejects.toBeInstanceOf(Unauthorized)
   await expect(api.unpair()).rejects.toBeInstanceOf(Unauthorized)
+})
+
+describe('quote', () => {
+  test('quoted fragment goes before the user message', () => {
+    const content = formatContent({
+      type: 'message', event_id: 'q1', thread: 't1', new_thread: false, message_id: 9,
+      reply_to_message_id: 7, text: 'видишь цитату?', quote: 'строка из ответа',
+      context: null, link: null, stale: false,
+    })
+    expect(content).toBe('<quote>\nстрока из ответа\n</quote>\n<user_message>\nвидишь цитату?\n</user_message>')
+  })
 })

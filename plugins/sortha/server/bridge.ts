@@ -10,7 +10,8 @@ export function formatContent(e: BridgeEvent): string {
     e.new_thread && e.context
       ? '<notification>\n' + e.context + (e.link ? '\n' + e.link : '') + '\n</notification>\n'
       : ''
-  return note + '<user_message>\n' + e.text + '\n</user_message>'
+  const quote = e.quote ? '<quote>\n' + e.quote + '\n</quote>\n' : ''
+  return note + quote + '<user_message>\n' + e.text + '\n</user_message>'
 }
 
 const defaultSleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
@@ -39,6 +40,7 @@ export class Bridge {
         direction: 'in',
         text: e.text,
         date: new Date().toISOString(),
+        quote: e.quote ?? null,
         context: e.context ?? null,
         link: e.link ?? null,
       })

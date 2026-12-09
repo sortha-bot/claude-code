@@ -10,6 +10,7 @@ export type HistoryRecord = {
   direction: 'in' | 'out'
   text: string
   date: string
+  quote?: string | null
   context?: string | null
   link?: string | null
 }

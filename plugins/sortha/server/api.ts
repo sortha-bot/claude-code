@@ -6,6 +6,8 @@ export type BridgeEvent = {
   message_id: number
   reply_to_message_id: number | null
   text: string
+  /** Fragment of the replied-to message the user quoted in Telegram, if any. */
+  quote?: string | null
   context: string | null
   link: string | null
   stale: boolean
