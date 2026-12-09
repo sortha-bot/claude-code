@@ -5,12 +5,17 @@ export type Notify = (content: string, meta: Record<string, string>) => Promise<
 
 export const DISCONNECTED_TEXT = 'Sortha disconnected this device. Run /sortha:pair <code> to reconnect.'
 
-export function formatContent(e: BridgeEvent): string {
+/** repliedKnown: the replied-to message is already in this thread's local history, so its text is not repeated. */
+export function formatContent(e: BridgeEvent, opts: { repliedKnown?: boolean } = {}): string {
   const note =
     e.new_thread && e.context
       ? '<notification>\n' + e.context + (e.link ? '\n' + e.link : '') + '\n</notification>\n'
       : ''
-  const quote = e.quote ? '<quote>\n' + e.quote + '\n</quote>\n' : ''
+  const quote = e.quote
+    ? '<quote>\n' + e.quote + '\n</quote>\n'
+    : e.reply_to_text && !opts.repliedKnown
+      ? '<replied_to>\n' + e.reply_to_text + '\n</replied_to>\n'
+      : ''
   const body = e.forward_from
     ? '<forwarded_message>\nFrom: ' + e.forward_from + '\n\n' + e.text + '\n</forwarded_message>'
     : '<user_message>\n' + e.text + '\n</user_message>'
@@ -37,6 +42,7 @@ export class Bridge {
     if (events.length === 0) return
     for (const e of events) {
       if (this.store.isSeen(e.event_id)) continue
+      const repliedKnown = e.reply_to_message_id !== null && this.store.history(e.thread).some(r => r.message_id === e.reply_to_message_id)
       this.store.append(e.thread, {
         message_id: e.message_id,
         reply_to_message_id: e.reply_to_message_id ?? null,
@@ -48,7 +54,7 @@ export class Bridge {
         context: e.context ?? null,
         link: e.link ?? null,
       })
-      await this.notify(formatContent(e), {
+      await this.notify(formatContent(e, { repliedKnown }), {
         thread: e.thread,
         new_thread: e.new_thread ? 'true' : 'false',
         message_id: String(e.message_id),

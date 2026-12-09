@@ -10,6 +10,8 @@ export type BridgeEvent = {
   quote?: string | null
   /** Author of a message the user forwarded (someone else's text); null if not a forward. */
   forward_from?: string | null
+  /** Text of the message being replied to, as Telegram embeds it in the update. */
+  reply_to_text?: string | null
   context: string | null
   link: string | null
   stale: boolean

@@ -1,6 +1,6 @@
 {
   "name": "sortha",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Pair Claude Code with your Sortha Telegram bot",
   "mcpServers": {
     "sortha": {

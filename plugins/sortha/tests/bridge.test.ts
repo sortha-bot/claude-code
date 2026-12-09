@@ -240,3 +240,23 @@ describe('forward', () => {
     expect(content).toBe('<forwarded_message>\nFrom: Иван П.\n\nЭто уже сильно облегчает трекинг)\n</forwarded_message>')
   })
 })
+
+describe('replied-to text', () => {
+  const base = {
+    type: 'message' as const, event_id: 'r1', thread: 't1', new_thread: true, message_id: 20,
+    reply_to_message_id: 13, text: 'что тут?', reply_to_text: 'Claude Code isn\'t running right now',
+    context: null, link: null, stale: false,
+  }
+
+  test('shown when the replied message is not in local history', () => {
+    expect(formatContent(base)).toBe("<replied_to>\nClaude Code isn't running right now\n</replied_to>\n<user_message>\nчто тут?\n</user_message>")
+  })
+
+  test('omitted when the replied message is already known', () => {
+    expect(formatContent(base, { repliedKnown: true })).toBe('<user_message>\nчто тут?\n</user_message>')
+  })
+
+  test('omitted when the user quoted a fragment', () => {
+    expect(formatContent({ ...base, quote: 'running' })).toBe('<quote>\nrunning\n</quote>\n<user_message>\nчто тут?\n</user_message>')
+  })
+})
