@@ -1,0 +1,12 @@
+{
+  "name": "sortha",
+  "version": "0.1.0",
+  "description": "Pair Claude Code with your Sortha Telegram bot",
+  "mcpServers": {
+    "sortha": {
+      "command": "bun",
+      "args": ["run", "--cwd", "${CLAUDE_PLUGIN_ROOT}", "--silent", "start"]
+    }
+  },
+  "channels": [{ "server": "sortha" }]
+}

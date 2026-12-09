@@ -1,0 +1,11 @@
+{
+  "name": "sortha",
+  "owner": { "name": "Sortha" },
+  "plugins": [
+    {
+      "name": "sortha",
+      "source": "./plugins/sortha",
+      "description": "Answer Sortha Telegram messages with your local Claude Code"
+    }
+  ]
+}
