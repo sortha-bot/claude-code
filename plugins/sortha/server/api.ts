@@ -74,12 +74,18 @@ export class Api {
     return json.token
   }
 
-  async poll(wait: number, signal?: AbortSignal): Promise<BridgeEvent[]> {
-    const json = await this.authed('GET', `/api/bridge/poll?wait=${wait}`, undefined, {
-      signal,
-      timeoutMs: (wait + 15) * 1000,
-    })
+  /** Non-blocking: returns whatever is queued right now. */
+  async poll(signal?: AbortSignal): Promise<BridgeEvent[]> {
+    const json = await this.authed('GET', '/api/bridge/poll?wait=0', undefined, { signal })
     return Array.isArray(json?.events) ? (json.events as BridgeEvent[]) : []
+  }
+
+  async subscription(signal?: AbortSignal): Promise<{ topic: string; token: string; expires_at: number }> {
+    const json = await this.authed('GET', '/api/bridge/subscription', undefined, { signal })
+    if (typeof json?.topic !== 'string' || typeof json?.token !== 'string' || typeof json?.expires_at !== 'number') {
+      throw new ApiError(200)
+    }
+    return { topic: json.topic, token: json.token, expires_at: json.expires_at }
   }
 
   async ack(ids: string[]): Promise<void> {
