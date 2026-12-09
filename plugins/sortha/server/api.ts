@@ -54,6 +54,7 @@ export class Api {
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.any(signals),
+      redirect: 'error',
     })
     const json = await res.json().catch(() => null)
     return { status: res.status, json }

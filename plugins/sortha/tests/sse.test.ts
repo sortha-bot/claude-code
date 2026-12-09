@@ -23,3 +23,11 @@ test('parseSse does not mutate the previous state', () => {
   parseSse('data: a\n', st)
   expect(st).toEqual(newSseState())
 })
+
+test('parseSse drops state that grows past 64 KB but keeps completed events', () => {
+  const r = parseSse('data: ok\n\n' + 'x'.repeat(70_000), newSseState())
+  expect(r.events).toEqual(['ok'])
+  expect(r.state).toEqual(newSseState())
+  const r2 = parseSse('data: ' + 'y'.repeat(70_000) + '\n', newSseState())
+  expect(r2.state).toEqual(newSseState())
+})

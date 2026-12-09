@@ -6,22 +6,28 @@ export type Notify = (content: string, meta: Record<string, string>) => Promise<
 
 export const DISCONNECTED_TEXT = 'Sortha disconnected this device. Run /sortha:pair <code> to reconnect.'
 
+/**
+ * Every field here comes from a third party (or from the user's forwarded content): angle brackets are
+ * swapped for look-alikes so no field can close its block or open a forged <user_message>.
+ */
+export const defang = (v: string): string => v.replace(/</g, '\u2039').replace(/>/g, '\u203a')
+
 /** repliedKnown: the replied-to message is already in this thread's local history, so its text is not repeated. */
 export function formatContent(e: BridgeEvent, opts: { repliedKnown?: boolean } = {}): string {
   const note =
     e.new_thread && e.context
-      ? '<notification>\n' + e.context + (e.link ? '\n' + e.link : '') + '\n</notification>\n'
+      ? '<notification>\n' + defang(e.context) + (e.link ? '\n' + defang(e.link) : '') + '\n</notification>\n'
       : ''
   const quote = e.quote
-    ? '<quote>\n' + e.quote + '\n</quote>\n'
+    ? '<quote>\n' + defang(e.quote) + '\n</quote>\n'
     : e.reply_to_text && !opts.repliedKnown
-      ? '<replied_to>\n' + e.reply_to_text + '\n</replied_to>\n'
+      ? '<replied_to>\n' + defang(e.reply_to_text) + '\n</replied_to>\n'
       : ''
   const body = e.forward_from
-    ? '<forwarded_message>\nFrom: ' + e.forward_from + '\n\n' + e.text + '\n</forwarded_message>'
-    : '<user_message>\n' + e.text + '\n</user_message>'
+    ? '<forwarded_message>\nFrom: ' + defang(e.forward_from) + '\n\n' + defang(e.text) + '\n</forwarded_message>'
+    : '<user_message>\n' + defang(e.text) + '\n</user_message>'
   const files = e.attachments && e.attachments.length > 0
-    ? '\n<attachments>\n' + e.attachments.join('\n') + '\n</attachments>'
+    ? '\n<attachments>\n' + e.attachments.map(defang).join('\n') + '\n</attachments>'
     : ''
   return note + quote + body + files
 }

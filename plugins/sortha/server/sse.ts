@@ -4,6 +4,9 @@ export class HubAuthError extends Error {
 
 export type SseState = { buffer: string; data: string[] }
 
+/** Upper bound for buffered, not yet dispatched data; a stream exceeding it is garbage or hostile. */
+export const MAX_SSE_BUFFER = 64 * 1024
+
 export const newSseState = (): SseState => ({ buffer: '', data: [] })
 
 /** Pure incremental SSE parser: feed chunks, get the data payloads of completed events. */
@@ -22,6 +25,8 @@ export function parseSse(chunk: string, state: SseState): { events: string[]; st
     }
     // ':' comments and other fields (event, id, retry) are ignored.
   }
+  const size = buffer.length + data.reduce((n, d) => n + d.length, 0)
+  if (size > MAX_SSE_BUFFER) return { events, state: newSseState() }
   return { events, state: { buffer, data } }
 }
 
@@ -48,6 +53,7 @@ export async function subscribe(
     const res = await fetch(url, {
       headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' },
       signal: sig,
+      redirect: 'error',
     })
     if (res.status === 401 || res.status === 403) throw new HubAuthError()
     if (!res.ok || !res.body) throw new Error(`hub status ${res.status}`)
