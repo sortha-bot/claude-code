@@ -20,7 +20,10 @@ export function formatContent(e: BridgeEvent, opts: { repliedKnown?: boolean } =
   const body = e.forward_from
     ? '<forwarded_message>\nFrom: ' + e.forward_from + '\n\n' + e.text + '\n</forwarded_message>'
     : '<user_message>\n' + e.text + '\n</user_message>'
-  return note + quote + body
+  const files = e.attachments && e.attachments.length > 0
+    ? '\n<attachments>\n' + e.attachments.join('\n') + '\n</attachments>'
+    : ''
+  return note + quote + body + files
 }
 
 const defaultSleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
@@ -70,6 +73,7 @@ export class Bridge {
         date: new Date().toISOString(),
         quote: e.quote ?? null,
         forward_from: e.forward_from ?? null,
+        attachments: e.attachments ?? [],
         context: e.context ?? null,
         link: e.link ?? null,
       })

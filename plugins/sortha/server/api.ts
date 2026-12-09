@@ -12,6 +12,8 @@ export type BridgeEvent = {
   forward_from?: string | null
   /** Text of the message being replied to, as Telegram embeds it in the update. */
   reply_to_text?: string | null
+  /** Descriptions of attached files (photo, document "x.pdf" (application/pdf), voice message (7 s)…); Claude cannot see them. */
+  attachments?: string[]
   context: string | null
   link: string | null
   stale: boolean

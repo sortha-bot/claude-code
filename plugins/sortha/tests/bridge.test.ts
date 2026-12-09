@@ -382,3 +382,23 @@ describe('replied-to text', () => {
     expect(formatContent({ ...base, quote: 'running' })).toBe('<quote>\nrunning\n</quote>\n<user_message>\nчто тут?\n</user_message>')
   })
 })
+
+describe('attachments', () => {
+  test('attachments are listed after the user message', () => {
+    const content = formatContent({
+      type: 'message', event_id: 'a1', thread: 't1', new_thread: false, message_id: 30,
+      reply_to_message_id: null, text: 'глянь', attachments: ['photo', 'voice message (7 s)'],
+      context: null, link: null, stale: false,
+    })
+    expect(content).toBe('<user_message>\nглянь\n</user_message>\n<attachments>\nphoto\nvoice message (7 s)\n</attachments>')
+  })
+
+  test('attachment-only message has an empty user_message', () => {
+    const content = formatContent({
+      type: 'message', event_id: 'a2', thread: 't1', new_thread: false, message_id: 31,
+      reply_to_message_id: null, text: '', attachments: ['photo'],
+      context: null, link: null, stale: false,
+    })
+    expect(content).toBe('<user_message>\n\n</user_message>\n<attachments>\nphoto\n</attachments>')
+  })
+})
