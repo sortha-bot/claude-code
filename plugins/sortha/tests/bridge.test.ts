@@ -229,3 +229,14 @@ describe('quote', () => {
     expect(content).toBe('<quote>\nстрока из ответа\n</quote>\n<user_message>\nвидишь цитату?\n</user_message>')
   })
 })
+
+describe('forward', () => {
+  test('forwarded text is wrapped with its author, not as the user message', () => {
+    const content = formatContent({
+      type: 'message', event_id: 'f1', thread: 't1', new_thread: false, message_id: 10,
+      reply_to_message_id: null, text: 'Это уже сильно облегчает трекинг)', forward_from: 'Иван П.',
+      context: null, link: null, stale: false,
+    })
+    expect(content).toBe('<forwarded_message>\nFrom: Иван П.\n\nЭто уже сильно облегчает трекинг)\n</forwarded_message>')
+  })
+})

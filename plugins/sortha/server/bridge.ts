@@ -11,7 +11,10 @@ export function formatContent(e: BridgeEvent): string {
       ? '<notification>\n' + e.context + (e.link ? '\n' + e.link : '') + '\n</notification>\n'
       : ''
   const quote = e.quote ? '<quote>\n' + e.quote + '\n</quote>\n' : ''
-  return note + quote + '<user_message>\n' + e.text + '\n</user_message>'
+  const body = e.forward_from
+    ? '<forwarded_message>\nFrom: ' + e.forward_from + '\n\n' + e.text + '\n</forwarded_message>'
+    : '<user_message>\n' + e.text + '\n</user_message>'
+  return note + quote + body
 }
 
 const defaultSleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
@@ -41,6 +44,7 @@ export class Bridge {
         text: e.text,
         date: new Date().toISOString(),
         quote: e.quote ?? null,
+        forward_from: e.forward_from ?? null,
         context: e.context ?? null,
         link: e.link ?? null,
       })

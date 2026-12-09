@@ -8,6 +8,8 @@ export type BridgeEvent = {
   text: string
   /** Fragment of the replied-to message the user quoted in Telegram, if any. */
   quote?: string | null
+  /** Author of a message the user forwarded (someone else's text); null if not a forward. */
+  forward_from?: string | null
   context: string | null
   link: string | null
   stale: boolean

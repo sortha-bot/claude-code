@@ -11,6 +11,7 @@ export type HistoryRecord = {
   text: string
   date: string
   quote?: string | null
+  forward_from?: string | null
   context?: string | null
   link?: string | null
 }
