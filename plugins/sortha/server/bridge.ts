@@ -1,0 +1,79 @@
+import { Unauthorized, type Api, type BridgeEvent } from './api'
+import type { Store } from './store'
+
+export type Notify = (content: string, meta: Record<string, string>) => Promise<void>
+
+export const DISCONNECTED_TEXT = 'Sortha disconnected this device. Run /sortha:pair <code> to reconnect.'
+
+export function formatContent(e: BridgeEvent): string {
+  const note =
+    e.new_thread && e.context
+      ? '<notification>\n' + e.context + (e.link ? '\n' + e.link : '') + '\n</notification>\n'
+      : ''
+  return note + '<user_message>\n' + e.text + '\n</user_message>'
+}
+
+const defaultSleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
+
+export class Bridge {
+  private readonly api: Api
+  private readonly store: Store
+  private readonly notify: Notify
+  private readonly sleep: (ms: number) => Promise<void>
+
+  constructor(o: { api: Api; store: Store; notify: Notify; sleep?: (ms: number) => Promise<void> }) {
+    this.api = o.api
+    this.store = o.store
+    this.notify = o.notify
+    this.sleep = o.sleep ?? defaultSleep
+  }
+
+  async pollOnce(wait: number, signal?: AbortSignal): Promise<void> {
+    const events = await this.api.poll(wait, signal)
+    if (events.length === 0) return
+    for (const e of events) {
+      if (this.store.isSeen(e.event_id)) continue
+      this.store.append(e.thread, {
+        message_id: e.message_id,
+        reply_to_message_id: e.reply_to_message_id ?? null,
+        direction: 'in',
+        text: e.text,
+        date: new Date().toISOString(),
+        context: e.context ?? null,
+        link: e.link ?? null,
+      })
+      await this.notify(formatContent(e), {
+        thread: e.thread,
+        new_thread: e.new_thread ? 'true' : 'false',
+        message_id: String(e.message_id),
+        stale: e.stale ? 'true' : 'false',
+      })
+      // Persist "seen" per event before ack so a crash cannot double-deliver.
+      this.store.markSeen([e.event_id])
+    }
+    const ids = events.map(e => e.event_id)
+    this.store.markSeen(ids)
+    await this.api.ack(ids)
+  }
+
+  async run(signal: AbortSignal): Promise<void> {
+    let backoff = 1000
+    while (!signal.aborted && this.store.loadDevice()) {
+      try {
+        await this.pollOnce(25, signal)
+        backoff = 1000
+      } catch (err) {
+        if (signal.aborted) return
+        if (err instanceof Unauthorized) {
+          this.store.clearDevice()
+          await this.notify(DISCONNECTED_TEXT, {
+            thread: 'system', new_thread: 'false', message_id: '0', stale: 'false',
+          })
+          return
+        }
+        await this.sleep(backoff)
+        backoff = Math.min(backoff * 2, 30_000)
+      }
+    }
+  }
+}

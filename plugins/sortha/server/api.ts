@@ -1,0 +1,97 @@
+export type BridgeEvent = {
+  type: 'message'
+  event_id: string
+  thread: string
+  new_thread: boolean
+  message_id: number
+  reply_to_message_id: number | null
+  text: string
+  context: string | null
+  link: string | null
+  stale: boolean
+}
+
+export class InvalidCode extends Error {
+  constructor() { super('invalid_code') }
+}
+export class Unauthorized extends Error {
+  constructor() { super('unauthorized') }
+}
+export class ApiError extends Error {
+  constructor(public readonly status: number, public readonly partialMessageIds: number[] = []) {
+    super(`api error ${status}`)
+  }
+}
+
+/** HTTP client for the Sortha bridge API. Errors never carry request or response text. */
+export class Api {
+  constructor(private readonly baseUrl: string, private readonly token: () => string | null) {}
+
+  private async call(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts: { auth?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<{ status: number; json: any }> {
+    const headers: Record<string, string> = {}
+    if (body !== undefined) headers['content-type'] = 'application/json'
+    if (opts.auth !== false) {
+      const t = this.token()
+      if (t) headers['x-bridge-token'] = t
+    }
+    const signals = [AbortSignal.timeout(opts.timeoutMs ?? 30_000)]
+    if (opts.signal) signals.push(opts.signal)
+    const res = await fetch(this.baseUrl.replace(/\/+$/, '') + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.any(signals),
+    })
+    const json = await res.json().catch(() => null)
+    return { status: res.status, json }
+  }
+
+  private async authed(method: string, path: string, body?: unknown, opts = {}): Promise<any> {
+    const { status, json } = await this.call(method, path, body, opts)
+    if (status === 401) throw new Unauthorized()
+    if (status < 200 || status >= 300) {
+      const ids = status === 502 && Array.isArray(json?.message_ids) ? (json.message_ids as number[]) : []
+      throw new ApiError(status, ids)
+    }
+    return json
+  }
+
+  async pair(code: string, name: string): Promise<string> {
+    const { status, json } = await this.call('POST', '/api/bridge/pair', { code, name }, { auth: false })
+    if (status === 400 && json?.error === 'invalid_code') throw new InvalidCode()
+    if (status !== 200 || typeof json?.token !== 'string') throw new ApiError(status)
+    return json.token
+  }
+
+  async poll(wait: number, signal?: AbortSignal): Promise<BridgeEvent[]> {
+    const json = await this.authed('GET', `/api/bridge/poll?wait=${wait}`, undefined, {
+      signal,
+      timeoutMs: (wait + 15) * 1000,
+    })
+    return Array.isArray(json?.events) ? (json.events as BridgeEvent[]) : []
+  }
+
+  async ack(ids: string[]): Promise<void> {
+    await this.authed('POST', '/api/bridge/ack', { event_ids: ids })
+  }
+
+  async reply(thread: string, text: string, replyTo?: number | null): Promise<number[]> {
+    const body: Record<string, unknown> = { thread, text }
+    if (replyTo != null) body.reply_to = replyTo
+    const json = await this.authed('POST', '/api/bridge/reply', body)
+    return Array.isArray(json?.message_ids) ? (json.message_ids as number[]) : []
+  }
+
+  async typing(thread: string): Promise<void> {
+    await this.authed('POST', '/api/bridge/typing', { thread })
+  }
+
+  async unpair(): Promise<void> {
+    await this.authed('DELETE', '/api/bridge/device')
+  }
+}
