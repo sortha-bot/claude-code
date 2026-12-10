@@ -8,18 +8,17 @@ const EXACT_MAX = 60
 // Anything that can chain, redirect, substitute or continue a command: such a command is never covered by a grant.
 const BASH_UNSAFE = /[;&|`$()<>\n\r]/
 const PLAIN_PROGRAM = /^[A-Za-z0-9._+-]+$/
-// Read-only programs: one grant covers the program, as long as every argument stays inside the project folder.
-const BASH_READ_ONLY = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'pwd', 'tree', 'du', 'df', 'stat', 'file', 'diff', 'which', 'echo', 'date', 'uname'])
-// Read-only subcommands: one grant covers `<program> <subcommand>` with any arguments except the risky options below.
-const BASH_SUBCOMMANDS: Record<string, Set<string>> = {
-  git: new Set(['status', 'log', 'diff', 'show', 'branch', 'blame', 'ls-files', 'grep', 'rev-parse']),
-  npm: new Set(['test']),
-  pnpm: new Set(['test']),
-  yarn: new Set(['test']),
-  bun: new Set(['test']),
-}
-const RISKY_OPTION = /^(--output|--ext-diff|--textconv|--exec|--config|--upload-pack|-c|-o)/
-const LOCAL_ARG = (a: string): boolean => a.startsWith('-') || (!a.startsWith('/') && !a.startsWith('~') && !a.split('/').includes('..') && !/['"\\]/.test(a))
+// Read-only programs: one grant covers the program with short flags only (`-la`, `-n`), every other argument a path inside the project.
+const BASH_READ_ONLY = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'pwd', 'stat', 'diff', 'which', 'echo', 'date', 'uname'])
+// Read-only subcommands: one grant covers `<program> <subcommand>` with only the listed options; anything else is an exact grant.
+const GIT_READ_ONLY = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'rev-parse'])
+const GIT_FLAGS = new Set(['-s', '-b', '-p', '-u', '-w', '-n', '--short', '--long', '--porcelain', '--oneline', '--stat', '--shortstat', '--name-only',
+  '--name-status', '--cached', '--staged', '--patch', '--graph', '--decorate', '--all', '--abbrev-commit', '--no-color', '--reverse', '--', '--show-toplevel',
+  '--abbrev-ref', '--git-dir', '--is-inside-work-tree'])
+const TEST_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
+const SHORT_FLAGS = /^-[A-Za-z0-9]+$/
+const LOCAL_PATH = (a: string): boolean => !a.startsWith('-') && !a.startsWith('/') && !a.startsWith('~') && !a.split('/').includes('..') && !/['"\\=]/.test(a)
+const gitArgOk = (a: string): boolean => GIT_FLAGS.has(a) || /^-[0-9]+$/.test(a) || LOCAL_PATH(a)
 const EDIT_TOOLS: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -36,11 +35,10 @@ function bashScope(command: string): Scope | null {
   const [first, second] = tokens as [string, string | undefined]
   if (!PLAIN_PROGRAM.test(first) || first.includes('=')) return null
   const rest = tokens.slice(1)
-  if (BASH_READ_ONLY.has(first) && rest.every(LOCAL_ARG)) return scope(`bash:${first}`, first)
-  const subs = BASH_SUBCOMMANDS[first]
-  if (subs && second !== undefined && subs.has(second) && !tokens.slice(2).some(t => RISKY_OPTION.test(t))) {
-    return scope(`bash:${first} ${second}`, `${first} ${second}`)
-  }
+  if (BASH_READ_ONLY.has(first) && rest.every(t => SHORT_FLAGS.test(t) || LOCAL_PATH(t))) return scope(`bash:${first}`, first)
+  const args = tokens.slice(2)
+  if (first === 'git' && second !== undefined && GIT_READ_ONLY.has(second) && args.every(gitArgOk)) return scope(`bash:git ${second}`, `git ${second}`)
+  if (TEST_RUNNERS.has(first) && second === 'test' && args.every(LOCAL_PATH)) return scope(`bash:${first} test`, `${first} test`)
   const exact = tokens.join(' ')
   return exact.length <= EXACT_MAX ? scope(`bash-exact:${exact}`, exact) : null
 }

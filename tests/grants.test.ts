@@ -37,6 +37,18 @@ describe('scopeOf Bash', () => {
     expect(bash('git  push   origin')?.key).toBe('bash-exact:git push origin')
   })
 
+  test('options outside the allowlists only get the exact command', () => {
+    for (const c of [
+      'git grep -Ox foo', 'git grep --open-files-in-pager=sh foo', 'git branch -D main', 'git branch', 'git diff --no-index /etc/passwd x',
+      'git log --format=%H', 'git show --textconv HEAD', 'git log --output=x', 'tree -o .claude/x', 'grep --include=x y', 'ls --color=always',
+      'bun test --preload ./x.ts', 'npm test -- --watch',
+    ]) expect(bash(c)?.key).toBe(`bash-exact:${c}`)
+    expect(bash('git log -n 5 --oneline origin/main..HEAD')?.key).toBe('bash:git log')
+    expect(bash('git diff --cached -- src/a.ts')?.key).toBe('bash:git diff')
+    expect(bash('grep -rn foo src')?.key).toBe('bash:grep')
+    expect(bash('bun test tests/a.test.ts')?.key).toBe('bash:bun test')
+  })
+
   test('long commands have no scope; labels make control characters visible', () => {
     expect(bash('docker run ' + 'a'.repeat(60))).toBeNull()
     expect(bash('ls‮')).toBeNull()
