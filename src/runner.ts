@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ApiError, type Api } from './api'
+import { collectDenyRules, denySettingsArgs } from './deny-rules'
 import { AGENTS, DISPATCHER_INSTRUCTIONS } from './prompt'
 import { clearInflight, writeInflight, type PendingItem, type PendingQueue } from './queue'
 import type { Sessions } from './sessions'
@@ -16,6 +17,8 @@ export type RunnerOptions = {
   sessions: Sessions
   /** Folder `claude` runs in. */
   cwd: string
+  /** Home dir for reading ~/.claude/settings.json deny rules (tests). */
+  homeDir?: string
   deviceName: string
   apiUrl: string
   stateDir: string
@@ -235,6 +238,8 @@ export class Runner {
       '--strict-mcp-config',
       '--permission-mode', 'default',
       '--setting-sources', '',
+      // ...except the user's/project's deny rules, which only take permissions away.
+      ...denySettingsArgs(collectDenyRules(this.o.cwd, this.o.homeDir)),
       '--permission-prompt-tool', 'mcp__sortha__approve',
     ]
     let proc: ChildProcessWithoutNullStreams
