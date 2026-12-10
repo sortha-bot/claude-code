@@ -2,11 +2,11 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, type Api } from '../../plugins/sortha/server/api'
-import { INSTRUCTIONS } from './prompt'
-import { clearInflight, writeInflight, type PendingItem, type PendingQueue } from './queue'
+import { AGENTS, DISPATCHER_INSTRUCTIONS } from './prompt'
+import { clearInflight, writeInflight, writeLastThread, type PendingItem, type PendingQueue } from './queue'
 import type { Sessions } from './sessions'
 
-export type RunnerApi = Pick<Api, 'reply' | 'typing'>
+export type RunnerApi = Pick<Api, 'reply'>
 
 export type RunnerOptions = {
   api: RunnerApi
@@ -20,14 +20,13 @@ export type RunnerOptions = {
   /** How to start `sortha permission-server`: e.g. { command: process.execPath, args: [cliPath] }. */
   self: { command: string; args: string[] }
   claudeBin?: string
-  typingMs?: number
   sleep?: (ms: number) => Promise<void>
   /** How long stop() waits for claude to exit after closing stdin. */
   stopWaitMs?: number
 }
 
 type TurnOutcome =
-  | { kind: 'ok'; text: string }
+  | { kind: 'ok' }
   | { kind: 'failed'; message: string }
   | { kind: 'crashed'; message: string }
   | { kind: 'missing' }
@@ -45,7 +44,11 @@ const MAX_SENDS = 2 // the first try plus one re-send after a crash
 const firstLine = (s: string, max = 200): string => (s.split('\n').find(l => l.trim() !== '') ?? '').trim().slice(0, max)
 const safeAttr = (s: string): string => s.replace(/[^A-Za-z0-9_:.-]/g, '_')
 
-/** Keeps ONE long-lived `claude -p --input-format stream-json` process for all threads; messages go through it one at a time, in arrival order. */
+/**
+ * Keeps ONE long-lived `claude -p --input-format stream-json` process, a dispatcher that hands every Telegram thread to its own background subagent.
+ * Messages go in one at a time, in arrival order; a turn's `result` only means "ready for the next one".
+ * Answers reach Telegram through the `reply` MCP tool (see permission-server.ts), never from `result`; only failures are reported here.
+ */
 export class Runner {
   private readonly o: RunnerOptions
   private readonly configDir: string
@@ -119,9 +122,9 @@ export class Runner {
       const outcome = await this.attempt(item)
       if (outcome.kind === 'aborted') return // stays pending for the next start
       this.fifo.shift()
+      if (outcome.kind === 'ok') { this.o.queue.remove(item.id); continue } // the agent answers through the reply tool
       const text =
-        outcome.kind === 'ok' ? outcome.text
-        : outcome.kind === 'missing' ? `Claude Code (claude) is not installed or not on PATH on ${this.o.deviceName}.`
+        outcome.kind === 'missing' ? `Claude Code (claude) is not installed or not on PATH on ${this.o.deviceName}.`
         : `Claude Code failed: ${outcome.message}`
       if (await this.sendReply(item, text)) this.o.queue.remove(item.id)
     }
@@ -157,17 +160,24 @@ export class Runner {
     return (this.o.sleep ?? ((n: number) => new Promise<void>(r => setTimeout(r, n))))(ms)
   }
 
-  private mcpConfig(): string {
+  private mcpConfig(sessionId: string): string {
     const file = join(this.configDir, 'mcp.json')
     writeFileSync(file, JSON.stringify({
       mcpServers: {
         sortha: {
           command: this.o.self.command,
           args: [...this.o.self.args, 'permission-server'],
-          env: { SORTHA_API_URL: this.o.apiUrl, SORTHA_STATE_DIR: this.o.stateDir },
+          env: { SORTHA_API_URL: this.o.apiUrl, SORTHA_STATE_DIR: this.o.stateDir, SORTHA_CWD: this.o.cwd, SORTHA_SESSION_ID: sessionId },
         },
       },
     }), { mode: 0o600 })
+    return file
+  }
+
+  private agentsFile(): string {
+    const file = join(this.o.stateDir, 'agents.json')
+    writeFileSync(file, JSON.stringify(AGENTS), { mode: 0o600 })
+    chmodSync(file, 0o600)
     return file
   }
 
@@ -183,8 +193,10 @@ export class Runner {
       '--output-format', 'stream-json',
       '--verbose',
       session.started ? '--resume' : '--session-id', session.id,
-      '--append-system-prompt', INSTRUCTIONS,
-      '--mcp-config', this.mcpConfig(),
+      '--append-system-prompt', DISPATCHER_INSTRUCTIONS,
+      '--agents', this.agentsFile(),
+      '--mcp-config', this.mcpConfig(session.id),
+      '--allowedTools', 'mcp__sortha__reply,mcp__sortha__typing,mcp__sortha__thread_history',
       '--permission-prompt-tool', 'mcp__sortha__approve',
     ]
     let proc: ReturnType<typeof Bun.spawn>
@@ -250,9 +262,8 @@ export class Runner {
     if (!done) return
     this.turnDone = null
     this.failures = 0
-    const result = typeof ev.result === 'string' ? ev.result.trim() : ''
-    if (ev.is_error === true) done({ kind: 'failed', message: firstLine(result) || 'unknown error' })
-    else done({ kind: 'ok', text: result || '(Claude returned no text)' })
+    if (ev.is_error === true) done({ kind: 'failed', message: firstLine(typeof ev.result === 'string' ? ev.result : '') || 'unknown error' })
+    else done({ kind: 'ok' }) // the text is deliberately dropped
   }
 
   private async turn(item: PendingItem): Promise<TurnOutcome> {
@@ -260,12 +271,10 @@ export class Runner {
     if ('kind' in live) return live
     if (this.stopped) return { kind: 'aborted' }
 
-    const typing = () => { void this.o.api.typing(item.thread).catch(() => {}) }
-    typing()
-    const timer = setInterval(typing, this.o.typingMs ?? 4000)
     try {
       const outcome = new Promise<TurnOutcome>(r => { this.turnDone = r })
       writeInflight(this.o.stateDir, { thread: item.thread, message_id: item.message_id })
+      writeLastThread(this.o.stateDir, item.thread)
       const content = `<telegram thread="${safeAttr(item.thread)}" new_thread="${item.new_thread ? 'true' : 'false'}">\n${item.content}\n</telegram>`
       const line = JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n'
       try {
@@ -277,7 +286,6 @@ export class Runner {
       }
       return await outcome
     } finally {
-      clearInterval(timer)
       this.turnDone = null
       clearInflight(this.o.stateDir)
     }

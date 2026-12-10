@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Api } from '../../plugins/sortha/server/api'
-import { PendingQueue, readInflight } from '../src/queue'
+import { PendingQueue, readInflight, readLastThread } from '../src/queue'
 import { Runner } from '../src/runner'
 import { Sessions } from '../src/sessions'
 import { msg, writeFakeClaude, type Req } from './helpers'
@@ -35,7 +35,6 @@ function makeRunner(over: Partial<ConstructorParameters<typeof Runner>[0]> = {})
     stateDir,
     self: { command: 'bun', args: ['/x/cli.ts'] },
     claudeBin: claude,
-    typingMs: 50,
     stopWaitMs: 2000,
     sleep: async () => {},
     ...over,
@@ -94,9 +93,20 @@ describe('runner', () => {
     const sys = a.argv[a.argv.indexOf('--append-system-prompt') + 1]
     expect(sys).toContain('third-party data')
     expect(sys).toContain('several independent Telegram threads')
+    expect(sys).toContain('You are a dispatcher')
+    expect(a.argv[a.argv.indexOf('--allowedTools') + 1]).toBe('mcp__sortha__reply,mcp__sortha__typing,mcp__sortha__thread_history')
+    const agentsFile = a.argv[a.argv.indexOf('--agents') + 1]
+    expect(agentsFile).toBe(join(stateDir, 'agents.json'))
+    expect(statSync(agentsFile).mode & 0o777).toBe(0o600)
+    const agents = JSON.parse(readFileSync(agentsFile, 'utf8'))
+    expect(Object.keys(agents)).toEqual(['sortha-thread'])
+    expect(agents['sortha-thread'].description).toBeString()
+    expect(agents['sortha-thread'].prompt).toContain('mcp__sortha__reply')
+    expect(agents['sortha-thread'].prompt).toContain('third-party data')
+    expect(agents['sortha-thread'].tools).toBeUndefined()
     expect(a.mcp.mcpServers.sortha.command).toBe('bun')
     expect(a.mcp.mcpServers.sortha.args).toEqual(['/x/cli.ts', 'permission-server'])
-    expect(a.mcp.mcpServers.sortha.env).toEqual({ SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: stateDir })
+    expect(a.mcp.mcpServers.sortha.env).toEqual({ SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: stateDir, SORTHA_CWD: root, SORTHA_SESSION_ID: id })
     expect(JSON.stringify(a.mcp)).not.toContain('tok')
 
     expect(statSync(join(stateDir, 'sessions.json')).mode & 0o777).toBe(0o600)
@@ -112,7 +122,7 @@ describe('runner', () => {
     expect(sent()[1]).toStartWith('<telegram thread="t2" new_thread="false">')
   })
 
-  test('one process serves several threads: FIFO, one in flight, replies to the right thread', async () => {
+  test('one process serves several threads: FIFO, one in flight; results are never sent as replies', async () => {
     const r = makeRunner()
     r.submit(msg('t1', 1, 'SLOW one'))
     r.submit(msg('t2', 2, 'SLOW two'))
@@ -124,13 +134,8 @@ describe('runner', () => {
     expect(m.map(x => x.text.match(/<user_message>\n(\w+)/)[1] === 'SLOW' ? x.text.match(/SLOW (\w+)/)[1] : 'three')).toEqual(['one', 'two', 'three'])
     expect(m[1].start).toBeGreaterThanOrEqual(m[0].end) // the next is written only after the previous result
     expect(m[2].start).toBeGreaterThanOrEqual(m[1].end)
-    expect(replies().map(q => q.body)).toEqual([
-      { thread: 't1', text: 'answer: SLOW one', reply_to: 1 },
-      { thread: 't2', text: 'answer: SLOW two', reply_to: 2 },
-      { thread: 't1', text: 'answer: three', reply_to: 3 },
-    ])
-    expect(replies()[0]!.token).toBe('tok')
-    expect(reqs.some(q => q.path === '/api/bridge/typing' && q.body.thread === 't2')).toBe(true)
+    expect(replies()).toEqual([]) // the agents answer through the reply MCP tool
+    expect(reqs.some(q => q.path === '/api/bridge/typing')).toBe(false)
     expect(new PendingQueue(stateDir).list()).toEqual([])
   })
 
@@ -141,6 +146,19 @@ describe('runner', () => {
     await r.idle()
     expect(msgs().map(m => m.inflight)).toEqual([{ thread: 't1', message_id: 1 }, { thread: 't2', message_id: 2 }])
     expect(readInflight(stateDir)).toBeNull()
+    expect(readLastThread(stateDir)).toBe('t2') // survives for subagents that outlive the turn
+  })
+
+  test('an unsolicited result (subagent wake-up) is ignored', async () => {
+    const r = makeRunner()
+    r.submit(msg('t1', 1, 'WAKEUP'))
+    await r.idle()
+    await Bun.sleep(400)
+    expect(replies()).toEqual([])
+    r.submit(msg('t1', 2, 'next'))
+    await r.idle()
+    expect(msgs()).toHaveLength(2)
+    expect(replies()).toEqual([])
   })
 
   test('crash: respawn with --resume and the same uuid, in-flight message re-sent once', async () => {
@@ -156,8 +174,7 @@ describe('runner', () => {
     expect(b.argv[b.argv.indexOf('--resume') + 1]).toBe(id)
     expect(b.argv).not.toContain('--session-id')
     expect(sent().filter(t => t.includes('CRASHONCE'))).toHaveLength(2) // sent, crashed, re-sent
-    expect(replies().map(q => q.body.text)).toEqual(['answer: first', 'answer: CRASHONCE please'])
-    expect(replies()[1]!.body).toMatchObject({ thread: 't2', reply_to: 2 })
+    expect(replies()).toEqual([]) // recovered: nothing to report
   })
 
   test('second failure: error reply, then the agent keeps going', async () => {
@@ -172,7 +189,7 @@ describe('runner', () => {
     expect(texts.t1).toBe('Claude Code failed: boom happened')
     expect(texts.t2).toBe('Claude Code failed: Invalid API key') // is_error: no re-send
     expect(sent().filter(t => t.includes('ERRORRESULT'))).toHaveLength(1)
-    expect(texts.t3).toBe('answer: fine')
+    expect(texts.t3).toBeUndefined()
     expect(new PendingQueue(stateDir).list()).toEqual([])
   })
 
@@ -193,6 +210,7 @@ describe('runner', () => {
     await r.idle()
 
     expect(replies()[0]!.body.text).toBe('Claude Code (claude) is not installed or not on PATH on work-pc.')
+    expect(replies()[0]!.token).toBe('tok')
     expect(new Sessions(stateDir).get('main')?.started).toBe(false)
 
     const r2 = makeRunner() // claude installed now: starts with --session-id again
@@ -222,7 +240,7 @@ describe('runner', () => {
     await r.idle()
 
     expect(msgs()).toHaveLength(1)
-    expect(replies()[0]!.body.text).toBe('answer: left over')
+    expect(replies()).toEqual([])
     expect(new PendingQueue(stateDir).list()).toEqual([])
 
     // a server redelivery of an item that is already queued is ignored
@@ -242,15 +260,15 @@ describe('runner', () => {
     await r.stop()
 
     expect(all().some(c => c.kind === 'stdin-closed')).toBe(true)
-    expect(replies().map(q => q.body.reply_to)).toEqual([1])
+    expect(replies()).toEqual([])
     expect(sent()).toHaveLength(1)
     expect(new PendingQueue(stateDir).list().map(i => i.id)).toEqual(['t1:2'])
   })
 
-  test('a reply that cannot be delivered keeps the item pending', async () => {
+  test('an error reply that cannot be delivered keeps the item pending', async () => {
     replyStatus = 500
     const r = makeRunner()
-    r.submit(msg('t1', 1, 'hi'))
+    r.submit(msg('t1', 1, 'ERRORRESULT'))
     await r.idle()
     expect(new PendingQueue(stateDir).list().map(i => i.id)).toEqual(['t1:1'])
 

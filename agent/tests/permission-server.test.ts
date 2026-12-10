@@ -21,6 +21,7 @@ beforeEach(() => {
       const u = new URL(r.url)
       const text = await r.text()
       reqs.push({ method: r.method, path: u.pathname, token: r.headers.get('x-bridge-token'), body: text ? JSON.parse(text) : null })
+      if (u.pathname === '/api/bridge/reply') return Response.json({ message_ids: [8] })
       if (r.method === 'POST') return createStatus === 201 ? Response.json({ id: 'abc' }, { status: 201 }) : Response.json({}, { status: createStatus })
       return Response.json({ status: statuses.shift() ?? 'pending' })
     },
@@ -89,17 +90,23 @@ describe('permission-server over stdio', () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [join(import.meta.dir, '../src/cli.ts'), 'permission-server'],
-      env: { PATH: process.env.PATH ?? '', SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: dir },
+      env: { PATH: process.env.PATH ?? '', SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: dir, SORTHA_ROUTE_WAIT_MS: '0' },
     })
     const client = new Client({ name: 'test', version: '0' })
     try {
       await client.connect(transport)
       const tools = await client.listTools()
-      expect(tools.tools.map(t => t.name)).toEqual(['approve'])
+      expect(tools.tools.map(t => t.name)).toEqual(['approve', 'reply', 'typing', 'thread_history'])
       const res: any = await client.callTool({ name: 'approve', arguments: { tool_name: 'Write', input: { file_path: '/p/a.txt', content: 'hi' }, tool_use_id: 'x' } })
       expect(res.content).toHaveLength(1)
       expect(JSON.parse(res.content[0].text)).toEqual({ behavior: 'allow', updatedInput: { file_path: '/p/a.txt', content: 'hi' } })
       expect(reqs[0]!.body.thread).toBe('t9')
+      // orchestration and sortha tools are allowed without asking
+      for (const tool_name of ['Agent', 'SendMessage', 'mcp__sortha__reply']) {
+        const a: any = await client.callTool({ name: 'approve', arguments: { tool_name, input: { x: 1 } } })
+        expect(JSON.parse(a.content[0].text)).toEqual({ behavior: 'allow', updatedInput: { x: 1 } })
+      }
+      expect(reqs.filter(r => r.method === 'POST')).toHaveLength(1)
       // no message in flight: denied without asking Telegram
       clearInflight(dir)
       const none: any = await client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'x' } } })
@@ -110,4 +117,47 @@ describe('permission-server over stdio', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   }, 15_000)
+
+  test('reply, typing and thread_history tools work against the bridge and the local history', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+    const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js')
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { Store } = await import('../../plugins/sortha/server/store')
+    const dir = mkdtempSync(join(tmpdir(), 'sortha-ps-'))
+    const store = new Store(dir)
+    store.saveDevice({ token: 'tok', name: 'h' })
+    store.append('t1', { message_id: 7, reply_to_message_id: null, direction: 'in', text: 'question', date: 'd' })
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(import.meta.dir, '../src/cli.ts'), 'permission-server'],
+      env: { PATH: process.env.PATH ?? '', SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: dir },
+    })
+    const client = new Client({ name: 'test', version: '0' })
+    try {
+      await client.connect(transport)
+      const rep: any = await client.callTool({ name: 'reply', arguments: { thread: 't1', text: 'answer' } })
+      expect(rep.isError).toBeFalsy()
+      expect(reqs.at(-1)!.path).toBe('/api/bridge/reply')
+      expect(reqs.at(-1)!.body).toEqual({ thread: 't1', text: 'answer', reply_to: 7 }) // defaults to the latest incoming message
+      await client.callTool({ name: 'typing', arguments: { thread: 't1' } })
+      expect(reqs.at(-1)!.path).toBe('/api/bridge/typing')
+      const hist: any = await client.callTool({ name: 'thread_history', arguments: { thread: 't1' } })
+      expect(JSON.parse(hist.content[0].text).map((r: any) => [r.direction, r.text])).toEqual([['in', 'question'], ['out', 'answer']])
+      const bad: any = await client.callTool({ name: 'reply', arguments: { thread: 't1' } })
+      expect(bad.isError).toBe(true)
+    } finally {
+      await client.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 15_000)
+})
+
+describe('askPermission agent label', () => {
+  test('the request text names the agent', async () => {
+    statuses = ['allow']
+    await askPermission(api, 't1', { tool_name: 'Bash', input: { command: 'rm x' } }, { sleep: noSleep, agent: 't-t1' })
+    expect(reqs[0]!.body.summary).toBe('[t-t1] rm x')
+  })
 })

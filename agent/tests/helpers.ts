@@ -6,7 +6,7 @@ export type Req = { method: string; path: string; token: string | null; body: an
 /**
  * A fake `claude` in stream-json mode: logs its spawn to $FAKE_LOG, then reads one user JSON line per turn from stdin and
  * prints a system event plus one result per line. Behaviour comes from the message text:
- * SLOW (300 ms), CRASH (stderr + exit 1, always), CRASHONCE (exit 1 on the first delivery only), ERRORRESULT (is_error result).
+ * SLOW (300 ms), WAKEUP (an extra unsolicited result 150 ms after the turn's own), CRASH (stderr + exit 1, always), CRASHONCE (exit 1 on the first delivery only), ERRORRESULT (is_error result).
  */
 export function writeFakeClaude(dir: string): string {
   const file = join(dir, 'claude')
@@ -38,6 +38,7 @@ const handle = async line => {
   if (text.includes('ERRORRESULT')) { console.log(JSON.stringify({ type: 'result', result: 'Invalid API key\\nmore', is_error: true })); return }
   console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }))
   console.log(JSON.stringify({ type: 'result', result: 'answer: ' + (text.match(/<user_message>\\n([^\\n]*)/)?.[1] ?? ''), is_error: false, session_id: sessionId }))
+  if (text.includes('WAKEUP')) setTimeout(() => console.log(JSON.stringify({ type: 'result', result: 'wake-up text', is_error: false })), 150)
 }
 for await (const chunk of Bun.stdin.stream()) {
   buf += new TextDecoder().decode(chunk)

@@ -54,7 +54,11 @@ async function main(argv: string[]): Promise<number> {
       return 0
     }
     case 'permission-server': {
-      await runPermissionServer(api, stateDir) // serves until claude closes stdin
+      await runPermissionServer(api, store, stateDir, {
+        cwd: process.env.SORTHA_CWD || process.cwd(),
+        sessionId: process.env.SORTHA_SESSION_ID || null,
+        waitMs: process.env.SORTHA_ROUTE_WAIT_MS ? Number(process.env.SORTHA_ROUTE_WAIT_MS) : undefined,
+      }) // serves until claude closes stdin
       return 0
     }
     case undefined:

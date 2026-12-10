@@ -85,3 +85,19 @@ export function readInflight(dir: string): Inflight | null {
     return null
   }
 }
+
+/** lastthread.json (0600): the thread of the latest user message sent to Claude; the permission server falls back to it when a request cannot be tied to an agent. */
+export const writeLastThread = (dir: string, thread: string): void => {
+  const file = join(dir, 'lastthread.json')
+  writeFileSync(file, JSON.stringify({ thread }), { mode: 0o600 })
+  chmodSync(file, 0o600)
+}
+
+export function readLastThread(dir: string): string | null {
+  try {
+    const v = JSON.parse(readFileSync(join(dir, 'lastthread.json'), 'utf8'))
+    return v && typeof v.thread === 'string' && v.thread !== '' ? v.thread : null
+  } catch {
+    return null
+  }
+}
