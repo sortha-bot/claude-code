@@ -44,7 +44,7 @@ Keep Claude Code's normal permission prompts on. **Do not run this channel with 
 In Claude Code:
 
 ```
-/plugin marketplace add <github-owner>/<repo>
+/plugin marketplace add Sortha-bot/claude-code
 /plugin install sortha@sortha
 ```
 
