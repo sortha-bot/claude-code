@@ -107,15 +107,17 @@ export class Api {
   }
 
   /** Asks the user (Telegram buttons) whether Claude may use a tool; returns the request id. */
-  async permissionCreate(thread: string, toolName: string, summary: string): Promise<string> {
-    const json = await this.authed('POST', '/api/bridge/permissions', { thread, tool_name: toolName, summary })
+  async permissionCreate(thread: string, toolName: string, summary: string, scopeLabel?: string | null): Promise<string> {
+    const body: Record<string, unknown> = { thread, tool_name: toolName, summary }
+    if (scopeLabel != null) body.scope_label = scopeLabel
+    const json = await this.authed('POST', '/api/bridge/permissions', body)
     if (typeof json?.id !== 'string') throw new ApiError(201)
     return json.id
   }
 
-  async permissionStatus(id: string): Promise<'pending' | 'allow' | 'deny' | 'expired'> {
+  async permissionStatus(id: string): Promise<'pending' | 'allow' | 'allow_thread' | 'deny' | 'expired'> {
     const json = await this.authed('GET', `/api/bridge/permissions/${encodeURIComponent(id)}`)
-    return json?.status === 'allow' || json?.status === 'deny' || json?.status === 'expired' ? json.status : 'pending'
+    return ['allow', 'allow_thread', 'deny', 'expired'].includes(json?.status) ? json.status : 'pending'
   }
 
   /** The caller stopped waiting: expires a still-pending request and takes the buttons off the Telegram message. */

@@ -8,6 +8,7 @@ import { Tools } from './tools'
 import pkg from '../package.json'
 import { Sessions } from './sessions'
 import { checkAgentLaunch, hardDeny, sanitize, type PolicyContext } from './policy'
+import { Grants, scopeOf } from './grants'
 import { routePermission, type RouteOptions, type Routed } from './routing'
 
 /** What fits in one Telegram message (the server accepts up to 4000). Longer requests are refused, never cut. */
@@ -58,7 +59,7 @@ export async function askPermission(
   api: PermissionApi,
   thread: string,
   args: { tool_name?: unknown; input?: unknown },
-  opts: { pollMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void>; agent?: string | null; pending?: Set<string> } = {},
+  opts: { pollMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void>; agent?: string | null; pending?: Set<string>; scopeLabel?: string | null; onThreadAllow?: () => void } = {},
 ): Promise<Decision> {
   const pollMs = opts.pollMs ?? 2000
   const timeoutMs = opts.timeoutMs ?? 10 * 60_000
@@ -73,7 +74,7 @@ export async function askPermission(
 
   let id: string
   try {
-    id = await api.permissionCreate(thread, tool.slice(0, 64), summary)
+    id = await api.permissionCreate(thread, tool.slice(0, 64), summary, opts.scopeLabel)
   } catch {
     return { behavior: 'deny', message: 'Could not ask in Telegram' }
   }
@@ -91,6 +92,11 @@ export async function askPermission(
     try {
       const status = await api.permissionStatus(id)
       failures = 0
+      if (status === 'allow_thread') {
+        opts.onThreadAllow?.()
+        opts.pending?.delete(id)
+        return { behavior: 'allow', updatedInput: input }
+      }
       if (status === 'allow') { opts.pending?.delete(id); return { behavior: 'allow', updatedInput: input } }
       if (status === 'deny') { opts.pending?.delete(id); return { behavior: 'deny', message: 'Denied in Telegram' } }
       if (status === 'expired') { opts.pending?.delete(id); return { behavior: 'deny', message: 'No answer in Telegram' } }
@@ -106,6 +112,8 @@ export type ApproveDeps = {
   policy: PolicyContext
   route: (toolUseId: string | undefined) => Promise<Routed | null>
   pending?: Set<string>
+  /** What the user allowed "in this thread" so far (kept by the caller for the life of the process). */
+  grants?: Grants
   ask?: Partial<Parameters<typeof askPermission>[3]>
 }
 
@@ -144,7 +152,11 @@ export async function approve(args: { tool_name?: unknown; input?: unknown; tool
   const who = await caller()
   if (!who) return unknownCaller
   if (who.thread === null) return deny('No Telegram message is being answered')
-  return await askPermission(d.api, who.thread, { tool_name: tool, input }, { agent: who.agent, pending: d.pending, ...d.ask })
+  const thread = who.thread
+  const scope = scopeOf(tool, input, d.policy.cwd)
+  if (scope && d.grants?.has(thread, scope.key)) return allow
+  const onThreadAllow = scope ? () => d.grants?.add(thread, scope.key) : undefined
+  return await askPermission(d.api, thread, { tool_name: tool, input }, { agent: who.agent, pending: d.pending, scopeLabel: scope?.label ?? null, onThreadAllow, ...d.ask })
 }
 
 const TOOL_NAMES = ['reply', 'typing', 'thread_history'] as const
@@ -161,6 +173,7 @@ export async function runPermissionServer(
 ): Promise<void> {
   const tools = new Tools({ api, store, hostname: hostname(), startLoop: () => {} })
   const pending = new Set<string>()
+  const grants = new Grants()
   const policy: PolicyContext = { cwd: route.cwd, stateDir }
   const mcp = new Server({ name: 'sortha', version: pkg.version }, { capabilities: { tools: {} } })
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -184,6 +197,7 @@ export async function runPermissionServer(
       api,
       policy,
       pending,
+      grants,
       route: id => routePermission(id, { stateDir, sessionId: null, ...route }),
     })
     return { content: [{ type: 'text', text: JSON.stringify(decision) }] }

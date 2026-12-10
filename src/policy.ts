@@ -21,7 +21,7 @@ export function resolveReal(p: string, cwd: string, home: string): string {
   }
 }
 
-const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep)
+export const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep)
 
 /** Files and folders a remotely driven Claude must never write: its own configuration, hooks, credentials and the agent's state. */
 export function protectedPaths(c: PolicyContext): { dirs: string[]; files: string[] } {

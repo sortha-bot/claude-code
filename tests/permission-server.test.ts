@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { Api } from '../src/api'
+import { Grants } from '../src/grants'
 import { approve, askPermission, buildSummary, SUMMARY_MAX } from '../src/permission-server'
 import type { Routed } from '../src/routing'
 import type { Req } from './helpers'
@@ -257,7 +258,7 @@ describe('approve', () => {
   test('other tools are asked in the caller thread, labelled with the agent; unknown callers are denied', async () => {
     statuses = ['allow']
     expect((await call('Bash', { command: 'ls' }, asThread('abc'))).behavior).toBe('allow')
-    expect(reqs[0]!.body).toEqual({ thread: 'abc', tool_name: 'Bash', summary: '[t-abc] ls' })
+    expect(reqs[0]!.body).toEqual({ thread: 'abc', tool_name: 'Bash', summary: '[t-abc] ls', scope_label: 'ls' })
     expect(await call('Bash', { command: 'ls' }, null)).toEqual({ behavior: 'deny', message: 'Could not tell which thread asked' })
     expect(await call('Bash', { command: 'ls' }, { kind: 'dispatcher', thread: null, agent: null })).toEqual({ behavior: 'deny', message: 'No Telegram message is being answered' })
     statuses = ['allow']
@@ -312,6 +313,66 @@ describe('approve', () => {
     expect(reqs).toEqual([])
     statuses = ['allow']
     expect((await call('Bash', { command: 'ls' }, asThread('a'))).behavior).toBe('allow')
+  })
+
+  describe('allow in this thread', () => {
+    const grants = () => new Grants()
+    const gcall = (g: Grants, tool: string, input: unknown, who: Routed | null) => approve({ tool_name: tool, input, tool_use_id: 'u' }, { ...deps(who), grants: g })
+    const creates = () => reqs.filter(r => r.method === 'POST')
+
+    test('first call asks with the scope label; after allow_thread the same call in that thread is not asked again', async () => {
+      const g = grants()
+      statuses = ['allow_thread']
+      expect((await gcall(g, 'Bash', { command: 'git status' }, asThread('a'))).behavior).toBe('allow')
+      expect(creates()).toHaveLength(1)
+      expect(creates()[0]!.body.scope_label).toBe('git status')
+      expect((await gcall(g, 'Bash', { command: 'git status -s' }, asThread('a'))).behavior).toBe('allow')
+      expect(creates()).toHaveLength(1)
+      statuses = ['deny']
+      expect((await gcall(g, 'Bash', { command: 'git push' }, asThread('a'))).behavior).toBe('deny') // other subcommand: asks again
+      expect(creates()).toHaveLength(2)
+    })
+
+    test('a plain allow does not create a grant', async () => {
+      const g = grants()
+      statuses = ['allow']
+      await gcall(g, 'Bash', { command: 'git status' }, asThread('a'))
+      statuses = ['allow']
+      await gcall(g, 'Bash', { command: 'git status' }, asThread('a'))
+      expect(creates()).toHaveLength(2)
+    })
+
+    test('grants are per thread: another thread and the dispatcher still ask', async () => {
+      const g = grants()
+      statuses = ['allow_thread']
+      await gcall(g, 'Bash', { command: 'ls' }, asThread('a'))
+      statuses = ['allow']
+      await gcall(g, 'Bash', { command: 'ls' }, asThread('b'))
+      expect(creates()).toHaveLength(2)
+      expect(creates()[1]!.body.thread).toBe('b')
+      statuses = ['allow']
+      await gcall(g, 'Bash', { command: 'ls' }, dispatcher)
+      expect(creates()).toHaveLength(3)
+      expect(await gcall(g, 'Bash', { command: 'ls' }, { kind: 'dispatcher', thread: null, agent: null })).toEqual({ behavior: 'deny', message: 'No Telegram message is being answered' })
+    })
+
+    test('allow_thread on a call without a scope (chained command) grants nothing and sends no label', async () => {
+      const g = grants()
+      statuses = ['allow_thread']
+      await gcall(g, 'Bash', { command: 'git status && rm -rf x' }, asThread('a'))
+      expect(creates()[0]!.body.scope_label).toBeUndefined()
+      statuses = ['allow']
+      await gcall(g, 'Bash', { command: 'git status && rm -rf x' }, asThread('a'))
+      expect(creates()).toHaveLength(2)
+    })
+
+    test('hard denies and protected paths are never bypassed by a grant', async () => {
+      const g = grants()
+      g.add('a', 'edit')
+      const d = await gcall(g, 'Write', { file_path: '/work/proj/.claude/settings.json', content: 'x' }, asThread('a'))
+      expect((d as any).message).toStartWith('Blocked for safety')
+      expect(creates()).toHaveLength(0)
+    })
   })
 
   test('H3: an over-long request is denied before anything is sent', async () => {
