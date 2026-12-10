@@ -4,28 +4,45 @@ import { resolveReal, sanitize, within } from './policy'
 export type Scope = { key: string; label: string }
 
 const LABEL_MAX = 64
+const EXACT_MAX = 60
 // Anything that can chain, redirect, substitute or continue a command: such a command is never covered by a grant.
 const BASH_UNSAFE = /[;&|`$()<>\n\r]/
-const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
-// Programs that run other code (or can write/execute through their arguments): one grant would cover too much.
-const BASH_NEVER = new Set(['sh', 'bash', 'zsh', 'fish', 'env', 'sudo', 'xargs', 'eval', 'exec', 'nohup', 'time', 'watch', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'bun', 'deno', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'dd', 'find', 'awk', 'sed'])
-const BASH_SUBCOMMAND = new Set(['git', 'npm', 'pnpm', 'yarn', 'npx', 'composer', 'docker', 'make', 'cargo', 'go', 'gh', 'kubectl'])
+const PLAIN_PROGRAM = /^[A-Za-z0-9._+-]+$/
+// Read-only programs: one grant covers the program, as long as every argument stays inside the project folder.
+const BASH_READ_ONLY = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'pwd', 'tree', 'du', 'df', 'stat', 'file', 'diff', 'which', 'echo', 'date', 'uname'])
+// Read-only subcommands: one grant covers `<program> <subcommand>` with any arguments except the risky options below.
+const BASH_SUBCOMMANDS: Record<string, Set<string>> = {
+  git: new Set(['status', 'log', 'diff', 'show', 'branch', 'blame', 'ls-files', 'grep', 'rev-parse']),
+  npm: new Set(['test']),
+  pnpm: new Set(['test']),
+  yarn: new Set(['test']),
+  bun: new Set(['test']),
+}
+const RISKY_OPTION = /^(--output|--ext-diff|--textconv|--exec|--config|--upload-pack|-c|-o)/
+const LOCAL_ARG = (a: string): boolean => a.startsWith('-') || (!a.startsWith('/') && !a.startsWith('~') && !a.split('/').includes('..') && !/['"\\]/.test(a))
 const EDIT_TOOLS: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const scope = (key: string, label: string): Scope => ({ key, label: sanitize(label).slice(0, LABEL_MAX) })
 
+/**
+ * Allowlist, not denylist: read-only programs and subcommands get a broad grant; any other command is granted only as the
+ * exact same command line the user saw (so `find . -delete` never covers `find . -exec …`).
+ */
 function bashScope(command: string): Scope | null {
-  if (BASH_UNSAFE.test(command)) return null
-  const tokens = command.trim().split(/\s+/)
-  const first = tokens[0] ?? ''
-  if (first === '' || ENV_ASSIGNMENT.test(first)) return null
-  if (BASH_NEVER.has(first.split('/').pop()!)) return null
-  if (BASH_SUBCOMMAND.has(first) && tokens[1] !== undefined) {
-    if (tokens[1].startsWith('-')) return null // `git -c core.pager=...`: options before the subcommand can run code
-    return scope(`bash:${first} ${tokens[1]}`, `${first} ${tokens[1]}`)
+  const cmd = command.trim()
+  if (cmd === '' || BASH_UNSAFE.test(cmd)) return null
+  const tokens = cmd.split(/\s+/)
+  const [first, second] = tokens as [string, string | undefined]
+  if (!PLAIN_PROGRAM.test(first) || first.includes('=')) return null
+  const rest = tokens.slice(1)
+  if (BASH_READ_ONLY.has(first) && rest.every(LOCAL_ARG)) return scope(`bash:${first}`, first)
+  const subs = BASH_SUBCOMMANDS[first]
+  if (subs && second !== undefined && subs.has(second) && !tokens.slice(2).some(t => RISKY_OPTION.test(t))) {
+    return scope(`bash:${first} ${second}`, `${first} ${second}`)
   }
-  return scope(`bash:${first}`, first)
+  const exact = tokens.join(' ')
+  return exact.length <= EXACT_MAX ? scope(`bash-exact:${exact}`, exact) : null
 }
 
 function fetchScope(url: string): Scope | null {

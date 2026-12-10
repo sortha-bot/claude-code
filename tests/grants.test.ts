@@ -5,30 +5,42 @@ const cwd = '/work/proj'
 const bash = (command: string) => scopeOf('Bash', { command }, cwd)
 
 describe('scopeOf Bash', () => {
-  test('chained, substituted, redirected or env-prefixed commands have no scope', () => {
+  test('chained, substituted, redirected, env-prefixed or quoted-program commands have no scope', () => {
     for (const c of [
       'git status && rm -rf x', 'git status; rm x', 'git log | sh', 'git $(rm x)', 'git `x`', 'git a > f', 'git a < f', 'git status\nrm x', 'git status\rrm x',
-      'ls &', 'git ${IFS}x', 'git (x)', 'FOO=1 git status', '  FOO=1 git status',
-      'sudo git status', 'env git status', 'sh -c "git status"', 'bash x.sh', '/bin/sh x', 'xargs rm', 'eval x', 'python x.py', 'curl http://x', 'find . -delete', 'sed -i s/a/b/ f', '',
+      'ls &', 'git ${IFS}x', 'git (x)', 'FOO=1 git status', '  FOO=1 git status', "'sh' -c x", '/bin/sh -c x', '"git" status', '\\rm x', '',
     ]) expect(bash(c)).toBeNull()
   })
 
-  test('subcommand tools are scoped to the subcommand, others to the program', () => {
+  test('read-only programs and subcommands get a broad scope', () => {
     expect(bash('git status')).toEqual({ key: 'bash:git status', label: 'git status' })
     expect(bash('git   status  -s')).toEqual({ key: 'bash:git status', label: 'git status' })
-    expect(bash('npm run build')).toEqual({ key: 'bash:npm run', label: 'npm run' })
-    expect(bash('ls -la')).toEqual({ key: 'bash:ls', label: 'ls' })
-    expect(bash('git')).toEqual({ key: 'bash:git', label: 'git' })
+    expect(bash('git log --oneline -20')?.key).toBe('bash:git log')
+    expect(bash('npm test')?.key).toBe('bash:npm test')
+    expect(bash('ls -la src')).toEqual({ key: 'bash:ls', label: 'ls' })
+    expect(bash('cat README.md')?.key).toBe('bash:cat')
   })
 
-  test('options before the subcommand (git -c ...) have no scope', () => {
-    expect(bash('git -c core.pager=x log')).toBeNull()
-    expect(bash('docker --host x ps')).toBeNull()
+  test('read-only programs reading outside the project get only the exact command', () => {
+    for (const c of ['cat ~/.ssh/id_rsa', 'cat /etc/passwd', 'cat ../other/.env', 'head "a b"']) expect(bash(c)?.key).toBe(`bash-exact:${c}`)
   })
 
-  test('label hides nothing: control characters are made visible and the label is cut at 64', () => {
-    expect(bash('ls‮')?.label).toContain('\\u{202E}')
-    expect(bash('a'.repeat(200))!.label).toHaveLength(64)
+  test('everything else is granted only as the exact command', () => {
+    expect(bash('find . -delete')).toEqual({ key: 'bash-exact:find . -delete', label: 'find . -delete' })
+    expect(bash('find . -exec rm {} +')?.key).not.toBe(bash('find . -delete')?.key)
+    expect(bash('npm run build')?.key).toBe('bash-exact:npm run build')
+    expect(bash("awk '{print}' f")?.key).toBe("bash-exact:awk '{print}' f")
+    expect(bash('git -c core.pager=x log')?.key).toBe('bash-exact:git -c core.pager=x log')
+    expect(bash('git diff --output=/tmp/x')?.key).toBe('bash-exact:git diff --output=/tmp/x')
+    expect(bash('git log -c')?.key).toBe('bash-exact:git log -c')
+    expect(bash('sudo git status')?.key).toBe('bash-exact:sudo git status')
+    expect(bash('git  push   origin')?.key).toBe('bash-exact:git push origin')
+  })
+
+  test('long commands have no scope; labels make control characters visible', () => {
+    expect(bash('docker run ' + 'a'.repeat(60))).toBeNull()
+    expect(bash('ls‮')).toBeNull()
+    expect(bash('touch a‮b')?.label).toContain('\\u{202E}')
   })
 })
 
