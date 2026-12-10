@@ -113,9 +113,14 @@ export class Api {
     return json.id
   }
 
-  async permissionStatus(id: string): Promise<'pending' | 'allow' | 'deny'> {
+  async permissionStatus(id: string): Promise<'pending' | 'allow' | 'deny' | 'expired'> {
     const json = await this.authed('GET', `/api/bridge/permissions/${encodeURIComponent(id)}`)
-    return json?.status === 'allow' || json?.status === 'deny' ? json.status : 'pending'
+    return json?.status === 'allow' || json?.status === 'deny' || json?.status === 'expired' ? json.status : 'pending'
+  }
+
+  /** The caller stopped waiting: expires a still-pending request and takes the buttons off the Telegram message. */
+  async permissionExpire(id: string): Promise<void> {
+    await this.authed('DELETE', `/api/bridge/permissions/${encodeURIComponent(id)}`, undefined, { timeoutMs: 5000 })
   }
 
   async unpair(): Promise<void> {

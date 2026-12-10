@@ -28877,6 +28877,19 @@ class Api {
   async typing(thread) {
     await this.authed("POST", "/api/bridge/typing", { thread });
   }
+  async permissionCreate(thread, toolName, summary) {
+    const json2 = await this.authed("POST", "/api/bridge/permissions", { thread, tool_name: toolName, summary });
+    if (typeof json2?.id !== "string")
+      throw new ApiError(201);
+    return json2.id;
+  }
+  async permissionStatus(id) {
+    const json2 = await this.authed("GET", `/api/bridge/permissions/${encodeURIComponent(id)}`);
+    return json2?.status === "allow" || json2?.status === "deny" || json2?.status === "expired" ? json2.status : "pending";
+  }
+  async permissionExpire(id) {
+    await this.authed("DELETE", `/api/bridge/permissions/${encodeURIComponent(id)}`, undefined, { timeoutMs: 5000 });
+  }
   async unpair() {
     await this.authed("DELETE", "/api/bridge/device");
   }
