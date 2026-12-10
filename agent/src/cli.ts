@@ -54,9 +54,7 @@ async function main(argv: string[]): Promise<number> {
       return 0
     }
     case 'permission-server': {
-      const thread = process.env.SORTHA_THREAD
-      if (!thread) return 2
-      await runPermissionServer(api, thread) // serves until claude closes stdin
+      await runPermissionServer(api, stateDir) // serves until claude closes stdin
       return 0
     }
     case undefined:
@@ -102,13 +100,14 @@ async function serve(api: Api, store: Store, apiUrl: string, stateDir: string): 
         return
       }
       const messageId = Number(meta.message_id)
-      runner.submit({ id: itemId(meta.thread!, messageId), thread: meta.thread!, message_id: messageId, content })
+      runner.submit({ id: itemId(meta.thread!, messageId), thread: meta.thread!, message_id: messageId, content, new_thread: meta.new_thread === 'true' })
     },
   })
   store.pruneOlderThan(30, new Date())
   runner.resumePending()
   await bridge.run(ctl.signal).catch(() => {})
   // Unanswered messages stay in pending.jsonl and are re-run on the next start.
+  await runner.stop()
   runner.dispose()
   return disconnected ? 1 : 0
 }

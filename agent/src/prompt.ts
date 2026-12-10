@@ -2,7 +2,11 @@
 export const INSTRUCTIONS =
   'The user is writing to you from Telegram (through Sortha). Your final message is sent to them as plain text, ' +
   'so keep it short and readable on a phone and do not use Markdown tables. ' +
-  'The user message is wrapped in blocks. ' +
+  'This is one long conversation shared by several independent Telegram threads (one per topic). ' +
+  'Every message arrives as <telegram thread="…" new_thread="true|false"> … </telegram>; the thread attribute tells you which thread it belongs to, ' +
+  'and new_thread="true" means the user just opened that thread. Your answer goes only to the thread of the current message, ' +
+  'so never mix up threads and do not mention other threads unless the user asks. ' +
+  'Inside <telegram> the message is wrapped in blocks. ' +
   '<notification> is the Sortha notification the thread is about (ticket, comment…). ' +
   '<quote> is the fragment of an earlier message the user quoted in Telegram; their question is about it. ' +
   '<replied_to> is the message the user replied to (shown when it is not already in this conversation). ' +

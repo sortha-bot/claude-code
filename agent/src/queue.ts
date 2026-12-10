@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type PendingItem = {
@@ -8,6 +8,8 @@ export type PendingItem = {
   message_id: number
   /** Already formatted (defanged) prompt text. */
   content: string
+  /** True when this message opened a new Telegram thread. */
+  new_thread?: boolean
 }
 
 export const itemId = (thread: string, messageId: number): string => `${thread}:${messageId}`
@@ -61,5 +63,25 @@ export class PendingQueue {
     const before = this.items.length
     this.items = this.items.filter(i => i.id !== id)
     if (this.items.length !== before) this.save()
+  }
+}
+
+export type Inflight = { thread: string; message_id: number }
+
+/** inflight.json (0600): the message Claude is working on now. The permission server reads it on every call to know which thread to ask in. */
+export const writeInflight = (dir: string, v: Inflight): void => {
+  const file = join(dir, 'inflight.json')
+  writeFileSync(file, JSON.stringify(v), { mode: 0o600 })
+  chmodSync(file, 0o600)
+}
+
+export const clearInflight = (dir: string): void => rmSync(join(dir, 'inflight.json'), { force: true })
+
+export function readInflight(dir: string): Inflight | null {
+  try {
+    const v = JSON.parse(readFileSync(join(dir, 'inflight.json'), 'utf8'))
+    return v && typeof v.thread === 'string' && v.thread !== '' ? { thread: v.thread, message_id: Number(v.message_id) } : null
+  } catch {
+    return null
   }
 }

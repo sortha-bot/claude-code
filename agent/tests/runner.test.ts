@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Api } from '../../plugins/sortha/server/api'
-import { PendingQueue } from '../src/queue'
+import { PendingQueue, readInflight } from '../src/queue'
 import { Runner } from '../src/runner'
 import { Sessions } from '../src/sessions'
 import { msg, writeFakeClaude, type Req } from './helpers'
@@ -18,7 +18,10 @@ let claude: string
 let log: string
 let runners: Runner[]
 
-const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+const all = () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+const spawns = () => all().filter(c => c.kind === 'spawn')
+const msgs = () => all().filter(c => c.kind === 'msg')
+const sent = () => msgs().map(m => m.text as string)
 const replies = () => reqs.filter(r => r.path === '/api/bridge/reply')
 
 function makeRunner(over: Partial<ConstructorParameters<typeof Runner>[0]> = {}): Runner {
@@ -33,6 +36,7 @@ function makeRunner(over: Partial<ConstructorParameters<typeof Runner>[0]> = {})
     self: { command: 'bun', args: ['/x/cli.ts'] },
     claudeBin: claude,
     typingMs: 50,
+    stopWaitMs: 2000,
     sleep: async () => {},
     ...over,
   })
@@ -72,74 +76,141 @@ afterEach(() => {
 })
 
 describe('runner', () => {
-  test('new thread uses --session-id, next message --resume with the same uuid', async () => {
+  test('first spawn uses --session-id with stream-json args; MCP config has no thread', async () => {
     const r = makeRunner()
     r.submit(msg('t1', 10, 'hello'))
     await r.idle()
-    r.submit(msg('t1', 11, 'again'))
-    await r.idle()
 
-    const [a, b] = calls()
-    const idA = a.argv[a.argv.indexOf('--session-id') + 1]
-    expect(idA).toMatch(/^[0-9a-f-]{36}$/)
+    const [a] = spawns()
+    const id = a.argv[a.argv.indexOf('--session-id') + 1]
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
     expect(a.argv).not.toContain('--resume')
-    expect(b.argv[b.argv.indexOf('--resume') + 1]).toBe(idA)
-    expect(b.argv).not.toContain('--session-id')
-    expect(a.cwd).toBe(root.replace(/\/$/, '')) // runs in the run folder
-    expect(a.argv).toContain('--output-format')
-    expect(a.argv).toContain('--permission-prompt-tool')
+    expect(a.argv[a.argv.indexOf('--input-format') + 1]).toBe('stream-json')
+    expect(a.argv[a.argv.indexOf('--output-format') + 1]).toBe('stream-json')
+    expect(a.argv).toContain('--verbose')
+    expect(a.cwd).toBe(root.replace(/\/$/, ''))
     expect(a.argv[a.argv.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__sortha__approve')
     expect(a.argv).not.toContain('--strict-mcp-config')
-    expect(a.argv[a.argv.indexOf('--append-system-prompt') + 1]).toContain('third-party data')
+    const sys = a.argv[a.argv.indexOf('--append-system-prompt') + 1]
+    expect(sys).toContain('third-party data')
+    expect(sys).toContain('several independent Telegram threads')
     expect(a.mcp.mcpServers.sortha.command).toBe('bun')
     expect(a.mcp.mcpServers.sortha.args).toEqual(['/x/cli.ts', 'permission-server'])
-    expect(a.mcp.mcpServers.sortha.env).toEqual({ SORTHA_THREAD: 't1', SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: stateDir })
+    expect(a.mcp.mcpServers.sortha.env).toEqual({ SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: stateDir })
     expect(JSON.stringify(a.mcp)).not.toContain('tok')
 
     expect(statSync(join(stateDir, 'sessions.json')).mode & 0o777).toBe(0o600)
-    expect(new Sessions(stateDir).get('t1')).toEqual({ id: idA, started: true })
+    expect(new Sessions(stateDir).get('main')).toEqual({ id, started: true })
   })
 
-  test('replies with the answer to the user message and shows typing', async () => {
+  test('messages are wrapped in <telegram thread new_thread>', async () => {
     const r = makeRunner()
-    r.submit(msg('t1', 10, 'SLOW question'))
+    r.submit({ ...msg('t1', 1, 'a'), new_thread: true })
+    r.submit(msg('t2', 2, 'b'))
+    await r.idle()
+    expect(sent()[0]).toBe('<telegram thread="t1" new_thread="true">\n<user_message>\na\n</user_message>\n</telegram>')
+    expect(sent()[1]).toStartWith('<telegram thread="t2" new_thread="false">')
+  })
+
+  test('one process serves several threads: FIFO, one in flight, replies to the right thread', async () => {
+    const r = makeRunner()
+    r.submit(msg('t1', 1, 'SLOW one'))
+    r.submit(msg('t2', 2, 'SLOW two'))
+    r.submit(msg('t1', 3, 'three'))
     await r.idle()
 
-    expect(replies()).toHaveLength(1)
+    expect(spawns()).toHaveLength(1)
+    const m = msgs()
+    expect(m.map(x => x.text.match(/<user_message>\n(\w+)/)[1] === 'SLOW' ? x.text.match(/SLOW (\w+)/)[1] : 'three')).toEqual(['one', 'two', 'three'])
+    expect(m[1].start).toBeGreaterThanOrEqual(m[0].end) // the next is written only after the previous result
+    expect(m[2].start).toBeGreaterThanOrEqual(m[1].end)
+    expect(replies().map(q => q.body)).toEqual([
+      { thread: 't1', text: 'answer: SLOW one', reply_to: 1 },
+      { thread: 't2', text: 'answer: SLOW two', reply_to: 2 },
+      { thread: 't1', text: 'answer: three', reply_to: 3 },
+    ])
     expect(replies()[0]!.token).toBe('tok')
-    expect(replies()[0]!.body).toEqual({ thread: 't1', text: 'answer: SLOW question', reply_to: 10 })
-    expect(reqs.some(q => q.path === '/api/bridge/typing' && q.body.thread === 't1')).toBe(true)
+    expect(reqs.some(q => q.path === '/api/bridge/typing' && q.body.thread === 't2')).toBe(true)
     expect(new PendingQueue(stateDir).list()).toEqual([])
   })
 
-  test('same thread runs strictly in order, different threads in parallel', async () => {
+  test('inflight.json is written before each send (0600) and cleared afterwards', async () => {
     const r = makeRunner()
-    r.submit(msg('t1', 1, 'SLOW one'))
-    r.submit(msg('t1', 2, 'SLOW two'))
-    r.submit(msg('t2', 3, 'SLOW three'))
+    r.submit(msg('t1', 1, 'a'))
+    r.submit(msg('t2', 2, 'b'))
     await r.idle()
-
-    const c = calls()
-    const by = (t: string) => c.find(x => x.argv[x.argv.indexOf('-p') + 1].includes(t))
-    const one = by('one'), two = by('two'), three = by('three')
-    expect(two.start).toBeGreaterThanOrEqual(one.end) // second waits for the first
-    expect(two.argv).toContain('--resume')
-    expect(three.start).toBeLessThan(one.end) // other thread overlaps
-    expect(replies().map(q => q.body.text)).toContain('answer: SLOW two')
-    expect(replies().filter(q => q.body.thread === 't1').map(q => q.body.reply_to)).toEqual([1, 2])
+    expect(msgs().map(m => m.inflight)).toEqual([{ thread: 't1', message_id: 1 }, { thread: 't2', message_id: 2 }])
+    expect(readInflight(stateDir)).toBeNull()
   })
 
-  test('at most 3 claude processes at once', async () => {
+  test('crash: respawn with --resume and the same uuid, in-flight message re-sent once', async () => {
     const r = makeRunner()
-    for (let i = 0; i < 4; i++) r.submit(msg('t' + i, i, 'SLOW x'))
+    r.submit(msg('t1', 1, 'first'))
+    await r.idle()
+    r.submit(msg('t2', 2, 'CRASHONCE please'))
     await r.idle()
 
-    const c = calls()
-    expect(c).toHaveLength(4)
-    const overlapAt = (t: number) => c.filter(x => x.start <= t && t < x.end).length
-    expect(Math.max(...c.map(x => overlapAt(x.start)))).toBeLessThanOrEqual(3)
-    const last = [...c].sort((a, b) => a.start - b.start)[3]!
-    expect(last.start).toBeGreaterThanOrEqual(Math.min(...c.map(x => x.end)))
+    const [a, b] = spawns()
+    expect(spawns()).toHaveLength(2)
+    const id = a.argv[a.argv.indexOf('--session-id') + 1]
+    expect(b.argv[b.argv.indexOf('--resume') + 1]).toBe(id)
+    expect(b.argv).not.toContain('--session-id')
+    expect(sent().filter(t => t.includes('CRASHONCE'))).toHaveLength(2) // sent, crashed, re-sent
+    expect(replies().map(q => q.body.text)).toEqual(['answer: first', 'answer: CRASHONCE please'])
+    expect(replies()[1]!.body).toMatchObject({ thread: 't2', reply_to: 2 })
+  })
+
+  test('second failure: error reply, then the agent keeps going', async () => {
+    const r = makeRunner()
+    r.submit(msg('t1', 1, 'CRASH'))
+    r.submit(msg('t2', 2, 'ERRORRESULT'))
+    r.submit(msg('t3', 3, 'fine'))
+    await r.idle()
+
+    expect(sent().filter(t => t.includes('CRASH'))).toHaveLength(2)
+    const texts = Object.fromEntries(replies().map(q => [q.body.thread, q.body.text]))
+    expect(texts.t1).toBe('Claude Code failed: boom happened')
+    expect(texts.t2).toBe('Claude Code failed: Invalid API key') // is_error: no re-send
+    expect(sent().filter(t => t.includes('ERRORRESULT'))).toHaveLength(1)
+    expect(texts.t3).toBe('answer: fine')
+    expect(new PendingQueue(stateDir).list()).toEqual([])
+  })
+
+  test('crash back-off grows between respawns', async () => {
+    const sleeps: number[] = []
+    const r = makeRunner({ sleep: async ms => { sleeps.push(ms) } })
+    r.submit(msg('t1', 1, 'CRASH'))
+    await r.idle()
+    expect(sleeps).toEqual([1000]) // before the re-spawn
+    r.submit(msg('t1', 2, 'ok'))
+    await r.idle()
+    expect(sleeps).toEqual([1000, 2000]) // the next message spawns after a longer pause
+  })
+
+  test('claude missing from PATH: explained once, session not marked started', async () => {
+    const r = makeRunner({ claudeBin: join(root, 'no-such-claude') })
+    r.submit(msg('t1', 1, 'hi'))
+    await r.idle()
+
+    expect(replies()[0]!.body.text).toBe('Claude Code (claude) is not installed or not on PATH on work-pc.')
+    expect(new Sessions(stateDir).get('main')?.started).toBe(false)
+
+    const r2 = makeRunner() // claude installed now: starts with --session-id again
+    r2.submit(msg('t1', 2, 'hi again'))
+    await r2.idle()
+    expect(spawns()[0].argv).toContain('--session-id')
+  })
+
+  test('a restarted agent resumes the same session', async () => {
+    const r = makeRunner()
+    r.submit(msg('t1', 1, 'a'))
+    await r.idle()
+    await r.stop()
+    const r2 = makeRunner()
+    r2.submit(msg('t2', 2, 'b'))
+    await r2.idle()
+    const [a, b] = spawns()
+    expect(b.argv[b.argv.indexOf('--resume') + 1]).toBe(a.argv[a.argv.indexOf('--session-id') + 1])
   })
 
   test('pending messages survive a restart and are processed once', async () => {
@@ -150,7 +221,7 @@ describe('runner', () => {
     r.resumePending()
     await r.idle()
 
-    expect(calls()).toHaveLength(1)
+    expect(msgs()).toHaveLength(1)
     expect(replies()[0]!.body.text).toBe('answer: left over')
     expect(new PendingQueue(stateDir).list()).toEqual([])
 
@@ -160,35 +231,20 @@ describe('runner', () => {
     r2.resumePending()
     r2.submit(msg('t2', 6, 'again'))
     await r2.idle()
-    expect(calls()).toHaveLength(2)
+    expect(msgs()).toHaveLength(2)
   })
 
-  test('failing claude gets one short error reply and the agent keeps going', async () => {
+  test('stop closes stdin and claude exits; a message not yet sent stays pending', async () => {
     const r = makeRunner()
-    r.submit(msg('t1', 1, 'CRASH'))
-    r.submit(msg('t2', 2, 'ERRORRESULT'))
-    r.submit(msg('t3', 3, 'fine'))
-    await r.idle()
+    r.submit(msg('t1', 1, 'SLOW a'))
+    r.submit(msg('t1', 2, 'b'))
+    await Bun.sleep(100) // the first is in flight
+    await r.stop()
 
-    const texts = Object.fromEntries(replies().map(q => [q.body.thread, q.body.text]))
-    expect(texts.t1).toBe('Claude Code failed: boom happened')
-    expect(texts.t2).toBe('Claude Code failed: Invalid API key')
-    expect(texts.t3).toBe('answer: fine')
-    expect(new PendingQueue(stateDir).list()).toEqual([])
-  })
-
-  test('claude missing from PATH: explained once, session not marked started', async () => {
-    const r = makeRunner({ claudeBin: join(root, 'no-such-claude') })
-    r.submit(msg('t1', 1, 'hi'))
-    await r.idle()
-
-    expect(replies()[0]!.body.text).toBe('Claude Code (claude) is not installed or not on PATH on work-pc.')
-    expect(new Sessions(stateDir).get('t1')?.started).toBe(false)
-
-    const r2 = makeRunner() // claude installed now: the thread starts with --session-id again
-    r2.submit(msg('t1', 2, 'hi again'))
-    await r2.idle()
-    expect(calls()[0].argv).toContain('--session-id')
+    expect(all().some(c => c.kind === 'stdin-closed')).toBe(true)
+    expect(replies().map(q => q.body.reply_to)).toEqual([1])
+    expect(sent()).toHaveLength(1)
+    expect(new PendingQueue(stateDir).list().map(i => i.id)).toEqual(['t1:2'])
   })
 
   test('a reply that cannot be delivered keeps the item pending', async () => {

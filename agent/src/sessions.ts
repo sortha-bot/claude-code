@@ -3,11 +3,11 @@ import { join } from 'node:path'
 
 export type Session = {
   id: string
-  /** True once a `claude` run for this id actually executed, so later runs must `--resume` it. */
+  /** True once `claude` actually ran with this id, so later spawns must `--resume` it. */
   started: boolean
 }
 
-/** thread -> Claude session uuid (sessions.json, 0600). */
+/** Key -> Claude session uuid (sessions.json, 0600). The agent uses one session, key `main`, for all threads. */
 export class Sessions {
   private readonly file: string
   private data: Record<string, Session>

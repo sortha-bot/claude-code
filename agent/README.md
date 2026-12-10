@@ -1,6 +1,6 @@
 # sortha agent
 
-Runs Claude Code from Telegram without channels: a small CLI that takes your messages from the Sortha bot and runs `claude -p` for each one. One Claude session per Telegram thread; the final answer goes back to the thread. Risky tool calls (Bash, file edits…) are confirmed with Allow/Deny buttons in Telegram.
+Runs Claude Code from Telegram without channels: a small CLI that takes your messages from the Sortha bot and feeds them to one long-lived `claude -p` session (stream-json), one message at a time in arrival order. All Telegram threads share that session; each answer goes back to the thread of its message. Risky tool calls (Bash, file edits…) are confirmed with Allow/Deny buttons in Telegram.
 
 ```
 sortha pair <CODE>   # code from /claude in the bot (stores a device token in ~/.config/sortha)

@@ -83,11 +83,13 @@ describe('permission-server over stdio', () => {
     const { Store } = await import('../../plugins/sortha/server/store')
     const dir = mkdtempSync(join(tmpdir(), 'sortha-ps-'))
     new Store(dir).saveDevice({ token: 'tok', name: 'h' })
+    const { writeInflight, clearInflight } = await import('../src/queue')
+    writeInflight(dir, { thread: 't9', message_id: 1 })
     statuses = ['allow']
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [join(import.meta.dir, '../src/cli.ts'), 'permission-server'],
-      env: { PATH: process.env.PATH ?? '', SORTHA_THREAD: 't9', SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: dir },
+      env: { PATH: process.env.PATH ?? '', SORTHA_API_URL: `http://127.0.0.1:${server.port}`, SORTHA_STATE_DIR: dir },
     })
     const client = new Client({ name: 'test', version: '0' })
     try {
@@ -98,6 +100,11 @@ describe('permission-server over stdio', () => {
       expect(res.content).toHaveLength(1)
       expect(JSON.parse(res.content[0].text)).toEqual({ behavior: 'allow', updatedInput: { file_path: '/p/a.txt', content: 'hi' } })
       expect(reqs[0]!.body.thread).toBe('t9')
+      // no message in flight: denied without asking Telegram
+      clearInflight(dir)
+      const none: any = await client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'x' } } })
+      expect(JSON.parse(none.content[0].text).behavior).toBe('deny')
+      expect(reqs.filter(r => r.method === 'POST')).toHaveLength(1)
     } finally {
       await client.close()
       rmSync(dir, { recursive: true, force: true })

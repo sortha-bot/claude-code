@@ -2,6 +2,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Api } from '../../plugins/sortha/server/api'
+import { readInflight } from './queue'
 
 const SUMMARY_MAX = 1000
 const WRITE_PREVIEW = 300
@@ -75,7 +76,7 @@ export async function askPermission(
 }
 
 /** MCP stdio server used by `claude -p --permission-prompt-tool mcp__sortha__approve`. Stdout is the protocol: print nothing. */
-export async function runPermissionServer(api: PermissionApi, thread: string): Promise<void> {
+export async function runPermissionServer(api: PermissionApi, stateDir: string): Promise<void> {
   const mcp = new Server({ name: 'sortha', version: '0.1.0' }, { capabilities: { tools: {} } })
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [{
@@ -85,7 +86,11 @@ export async function runPermissionServer(api: PermissionApi, thread: string): P
     }],
   }))
   mcp.setRequestHandler(CallToolRequestSchema, async req => {
-    const decision = await askPermission(api, thread, (req.params.arguments ?? {}) as any)
+    // One server lives as long as the claude process, so the thread is whatever message is in flight right now.
+    const inflight = readInflight(stateDir)
+    const decision: Decision = inflight
+      ? await askPermission(api, inflight.thread, (req.params.arguments ?? {}) as any)
+      : { behavior: 'deny', message: 'No Telegram message is being answered' }
     return { content: [{ type: 'text', text: JSON.stringify(decision) }] }
   })
   const closed = new Promise<void>(resolve => { mcp.onclose = resolve })
