@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, type Api } from '../../plugins/sortha/server/api'
 import { AGENTS, DISPATCHER_INSTRUCTIONS } from './prompt'
-import { clearInflight, writeInflight, writeLastThread, type PendingItem, type PendingQueue } from './queue'
+import { clearInflight, writeInflight, type PendingItem, type PendingQueue } from './queue'
 import type { Sessions } from './sessions'
 
 export type RunnerApi = Pick<Api, 'reply'>
@@ -17,12 +17,20 @@ export type RunnerOptions = {
   deviceName: string
   apiUrl: string
   stateDir: string
+  /** sha256 of the device token, passed to the permission server so it refuses a swapped token. */
+  deviceHash?: string
   /** How to start `sortha permission-server`: e.g. { command: process.execPath, args: [cliPath] }. */
   self: { command: string; args: string[] }
   claudeBin?: string
   sleep?: (ms: number) => Promise<void>
   /** How long stop() waits for claude to exit after closing stdin. */
   stopWaitMs?: number
+  /** A turn that takes longer is treated as a crash (default 10 min). */
+  turnTimeoutMs?: number
+  /** Messages kept waiting at most; the oldest are dropped beyond it (default 200). */
+  maxPending?: number
+  /** Local diagnostics (the agent's terminal, never Telegram). Default: stderr. */
+  log?: (line: string) => void
 }
 
 type TurnOutcome =
@@ -40,6 +48,7 @@ type Live = {
 
 const SESSION_KEY = 'main'
 const MAX_SENDS = 2 // the first try plus one re-send after a crash
+const ROTATE_AFTER_FAILURES = 3 // consecutive crashes before the session is replaced by a fresh one
 
 const firstLine = (s: string, max = 200): string => (s.split('\n').find(l => l.trim() !== '') ?? '').trim().slice(0, max)
 const safeAttr = (s: string): string => s.replace(/[^A-Za-z0-9_:.-]/g, '_')
@@ -57,6 +66,7 @@ export class Runner {
   private stopped = false
   private live: Live | null = null
   private failures = 0
+  private readonly timedOut = new WeakSet<Live>()
   private turnDone: ((o: TurnOutcome) => void) | null = null
   private readonly idleWaiters: (() => void)[] = []
 
@@ -70,12 +80,29 @@ export class Runner {
   submit(item: PendingItem): void {
     if (!this.o.queue.add(item)) return
     this.fifo.push(item)
+    this.capPending()
     this.kick()
+  }
+
+  private log(line: string): void {
+    (this.o.log ?? ((l: string) => console.error(l)))(`sortha: ${line}`)
+  }
+
+  /** Keeps at most maxPending messages; the oldest waiting ones (never the one in flight) are dropped with a local warning. */
+  private capPending(): void {
+    const max = this.o.maxPending ?? 200
+    while (this.fifo.length > max) {
+      const [dropped] = this.fifo.splice(this.looping ? 1 : 0, 1)
+      if (!dropped) break
+      this.o.queue.remove(dropped.id)
+      this.log(`more than ${max} messages are waiting; dropped the oldest (thread ${safeAttr(dropped.thread)})`)
+    }
   }
 
   /** Re-schedules everything left in pending.jsonl by a previous run. */
   resumePending(): void {
     for (const item of this.o.queue.list()) if (!this.fifo.some(i => i.id === item.id)) this.fifo.push(item)
+    this.capPending()
     this.kick()
   }
 
@@ -123,9 +150,10 @@ export class Runner {
       if (outcome.kind === 'aborted') return // stays pending for the next start
       this.fifo.shift()
       if (outcome.kind === 'ok') { this.o.queue.remove(item.id); continue } // the agent answers through the reply tool
+      if (outcome.kind !== 'missing') this.log(`Claude Code failed (thread ${safeAttr(item.thread)}): ${outcome.message}`)
       const text =
         outcome.kind === 'missing' ? `Claude Code (claude) is not installed or not on PATH on ${this.o.deviceName}.`
-        : `Claude Code failed: ${outcome.message}`
+        : `Claude Code failed on ${this.o.deviceName}; details are in the agent's terminal.`
       if (await this.sendReply(item, text)) this.o.queue.remove(item.id)
     }
   }
@@ -167,7 +195,7 @@ export class Runner {
         sortha: {
           command: this.o.self.command,
           args: [...this.o.self.args, 'permission-server'],
-          env: { SORTHA_API_URL: this.o.apiUrl, SORTHA_STATE_DIR: this.o.stateDir, SORTHA_CWD: this.o.cwd, SORTHA_SESSION_ID: sessionId },
+          env: { SORTHA_API_URL: this.o.apiUrl, SORTHA_STATE_DIR: this.o.stateDir, SORTHA_CWD: this.o.cwd, SORTHA_SESSION_ID: sessionId, ...(this.o.deviceHash ? { SORTHA_DEVICE_SHA256: this.o.deviceHash } : {}) },
         },
       },
     }), { mode: 0o600 })
@@ -185,6 +213,11 @@ export class Runner {
   private async ensureLive(): Promise<Live | { kind: 'missing' } | { kind: 'failed'; message: string }> {
     if (this.live) return this.live
     if (this.failures > 0) await this.sleep(Math.min(1000 * 2 ** (this.failures - 1), 30_000))
+    if (this.failures >= ROTATE_AFTER_FAILURES) {
+      this.o.sessions.rotate(SESSION_KEY)
+      this.failures = 0
+      this.log(`Claude Code crashed ${ROTATE_AFTER_FAILURES} times in a row; starting a fresh session (the old conversation is not resumed)`)
+    }
 
     const session = this.o.sessions.getOrCreate(SESSION_KEY)
     const args = [
@@ -196,7 +229,10 @@ export class Runner {
       '--append-system-prompt', DISPATCHER_INSTRUCTIONS,
       '--agents', this.agentsFile(),
       '--mcp-config', this.mcpConfig(session.id),
-      '--allowedTools', 'mcp__sortha__reply,mcp__sortha__typing,mcp__sortha__thread_history',
+      // Only Claude Code's defaults plus the sortha server: no user/project settings (allow rules, hooks, plugins) or other MCP servers.
+      '--strict-mcp-config',
+      '--permission-mode', 'default',
+      '--setting-sources', '',
       '--permission-prompt-tool', 'mcp__sortha__approve',
     ]
     let proc: ReturnType<typeof Bun.spawn>
@@ -245,7 +281,7 @@ export class Runner {
       if (done) {
         this.turnDone = null
         this.failures++
-        done({ kind: 'crashed', message: firstLine(live.stderr) || `exit code ${code}` })
+        done({ kind: 'crashed', message: this.timedOut.has(live) ? 'the turn timed out' : firstLine(live.stderr) || `exit code ${code}` })
       }
     })
     this.live = live
@@ -271,10 +307,16 @@ export class Runner {
     if ('kind' in live) return live
     if (this.stopped) return { kind: 'aborted' }
 
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const outcome = new Promise<TurnOutcome>(r => { this.turnDone = r })
+      timer = setTimeout(() => {
+        // A hung turn is a crash: the exit handler reports it and the normal respawn/re-send rule applies.
+        this.timedOut.add(live)
+        live.proc.kill()
+        setTimeout(() => { try { live.proc.kill(9) } catch { /* gone */ } }, 5000).unref?.()
+      }, this.o.turnTimeoutMs ?? 10 * 60_000)
       writeInflight(this.o.stateDir, { thread: item.thread, message_id: item.message_id })
-      writeLastThread(this.o.stateDir, item.thread)
       const content = `<telegram thread="${safeAttr(item.thread)}" new_thread="${item.new_thread ? 'true' : 'false'}">\n${item.content}\n</telegram>`
       const line = JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n'
       try {
@@ -286,6 +328,7 @@ export class Runner {
       }
       return await outcome
     } finally {
+      clearTimeout(timer)
       this.turnDone = null
       clearInflight(this.o.stateDir)
     }

@@ -6,7 +6,7 @@ export type Req = { method: string; path: string; token: string | null; body: an
 /**
  * A fake `claude` in stream-json mode: logs its spawn to $FAKE_LOG, then reads one user JSON line per turn from stdin and
  * prints a system event plus one result per line. Behaviour comes from the message text:
- * SLOW (300 ms), WAKEUP (an extra unsolicited result 150 ms after the turn's own), CRASH (stderr + exit 1, always), CRASHONCE (exit 1 on the first delivery only), ERRORRESULT (is_error result).
+ * SLOW (300 ms), HANGONCE (never answers the first delivery), HANG (never answers), WAKEUP (an extra unsolicited result 150 ms after the turn's own), CRASH (stderr + exit 1, always), CRASHONCE (exit 1 on the first delivery only), ERRORRESULT (is_error result).
  */
 export function writeFakeClaude(dir: string): string {
   const file = join(dir, 'claude')
@@ -31,6 +31,10 @@ const handle = async line => {
   console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sessionId }))
   if (text.includes('SLOW')) await Bun.sleep(300)
   log({ kind: 'msg', pid: process.pid, text, start, end: Date.now(), inflight })
+  if (text.includes('HANGONCE')) {
+    const marker = join(dirname(process.env.FAKE_LOG), 'hung-once')
+    if (!existsSync(marker)) { writeFileSync(marker, '1'); await new Promise(() => {}) }
+  } else if (text.includes('HANG')) await new Promise(() => {})
   if (text.includes('CRASHONCE')) {
     const marker = join(dirname(process.env.FAKE_LOG), 'crashed-once')
     if (!existsSync(marker)) { writeFileSync(marker, '1'); process.exit(1) }

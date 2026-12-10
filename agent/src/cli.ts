@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 import { realpathSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { Api, InvalidCode, Unauthorized } from '../../plugins/sortha/server/api'
 import { Bridge, DISCONNECTED_TEXT } from '../../plugins/sortha/server/bridge'
 import { validateApiUrl } from '../../plugins/sortha/server/config'
 import { Store } from '../../plugins/sortha/server/store'
+import { DeviceGuard } from './device-guard'
+import { acquireLock } from './lock'
 import { runPermissionServer } from './permission-server'
 import { PendingQueue, itemId } from './queue'
 import { Runner } from './runner'
@@ -24,11 +26,28 @@ function config(): { apiUrl: string; stateDir: string } {
   return { apiUrl, stateDir: process.env.SORTHA_STATE_DIR || join(homedir(), '.config', 'sortha') }
 }
 
+const real = (p: string): string => { try { return realpathSync(p) } catch { return p } }
+
+/** @returns why this folder must not be served, or null. Claude gets write access to the folder, so it must not contain the agent's own state. */
+export function cwdRefusal(cwd: string, home: string, stateDir: string): string | null {
+  const c = real(cwd)
+  const state = real(stateDir)
+  if (c === sep) return 'Refusing to run in the filesystem root. Start sortha in a project folder.'
+  if (c === real(home)) return 'Refusing to run in your home directory. Start sortha in a project folder.'
+  if (state === c || state.startsWith(c.endsWith(sep) ? c : c + sep)) return `Refusing to run in ${c}: it contains the Sortha state folder (${state}). Start sortha in a project folder.`
+  return null
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, arg] = argv
   const { apiUrl, stateDir } = config()
   const store = new Store(stateDir)
-  const api = new Api(apiUrl, () => store.loadDevice()?.token ?? null)
+  // Inside `claude`'s permission server the agent passes the hash of its device token: a swapped device.json is not used.
+  const expected = process.env.SORTHA_DEVICE_SHA256
+  const guard = cmd === 'permission-server' && expected
+    ? new DeviceGuard(() => store.loadDevice(), expected, () => { console.error('sortha: device.json changed; stopping'); process.exit(1) })
+    : null
+  const api = new Api(apiUrl, () => (guard ? guard.check() : store.loadDevice()?.token ?? null))
 
   switch (cmd) {
     case 'pair': {
@@ -58,25 +77,54 @@ async function main(argv: string[]): Promise<number> {
         cwd: process.env.SORTHA_CWD || process.cwd(),
         sessionId: process.env.SORTHA_SESSION_ID || null,
         waitMs: process.env.SORTHA_ROUTE_WAIT_MS ? Number(process.env.SORTHA_ROUTE_WAIT_MS) : undefined,
+        claudeHome: process.env.SORTHA_CLAUDE_HOME || undefined,
       }) // serves until claude closes stdin
       return 0
     }
     case undefined:
-      return await serve(api, store, apiUrl, stateDir)
+      return await serve(store, apiUrl, stateDir)
     default:
       console.error(USAGE)
       return 2
   }
 }
 
-async function serve(api: Api, store: Store, apiUrl: string, stateDir: string): Promise<number> {
+async function serve(store: Store, apiUrl: string, stateDir: string): Promise<number> {
   const device = store.loadDevice()
   if (!device) {
     console.error('Not paired. Send /claude to the Sortha bot, then run: sortha pair <CODE>')
     return 1
   }
   const cwd = process.cwd()
+  const refusal = cwdRefusal(cwd, homedir(), stateDir)
+  if (refusal) {
+    console.error(refusal)
+    return 1
+  }
+  const lock = acquireLock(stateDir)
+  if ('heldBy' in lock) {
+    console.error(`Another sortha agent is already running (pid ${lock.heldBy}) with this state folder. Stop it first. Do not run the old "sortha" channel plugin at the same time either.`)
+    return 1
+  }
+  try {
+    return await run(device, store, apiUrl, stateDir, cwd)
+  } finally {
+    lock.release()
+  }
+}
+
+async function run(device: { token: string; name: string }, store: Store, apiUrl: string, stateDir: string, cwd: string): Promise<number> {
   console.log(`Sortha agent: ${device.name} → ${apiUrl}, folder ${cwd}. Ctrl+C to stop.`)
+  const ctl = new AbortController()
+  let disconnected = false
+  let tokenChanged = false
+  const guard = DeviceGuard.fromCurrent(() => store.loadDevice(), () => {
+    tokenChanged = true
+    console.error('sortha: device.json changed while the agent was running (re-paired or edited). Stopping; start sortha again.')
+    ctl.abort()
+  })!
+  const api = new Api(apiUrl, () => guard.check())
+  const watch = setInterval(() => guard.check(), 1000)
 
   const runner = new Runner({
     api,
@@ -86,10 +134,9 @@ async function serve(api: Api, store: Store, apiUrl: string, stateDir: string): 
     deviceName: device.name,
     apiUrl,
     stateDir,
+    deviceHash: guard.hash,
     self: { command: process.execPath, args: [realpathSync(process.argv[1]!)] },
   })
-  const ctl = new AbortController()
-  let disconnected = false
   process.on('SIGINT', () => ctl.abort())
   process.on('SIGTERM', () => ctl.abort())
 
@@ -110,10 +157,11 @@ async function serve(api: Api, store: Store, apiUrl: string, stateDir: string): 
   store.pruneOlderThan(30, new Date())
   runner.resumePending()
   await bridge.run(ctl.signal).catch(() => {})
+  clearInterval(watch)
   // Unanswered messages stay in pending.jsonl and are re-run on the next start.
   await runner.stop()
   runner.dispose()
-  return disconnected ? 1 : 0
+  return disconnected || tokenChanged ? 1 : 0
 }
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2)))

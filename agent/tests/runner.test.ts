@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Api } from '../../plugins/sortha/server/api'
-import { PendingQueue, readInflight, readLastThread } from '../src/queue'
+import { PendingQueue, readInflight } from '../src/queue'
 import { Runner } from '../src/runner'
 import { Sessions } from '../src/sessions'
 import { msg, writeFakeClaude, type Req } from './helpers'
@@ -17,6 +17,7 @@ let api: Api
 let claude: string
 let log: string
 let runners: Runner[]
+let logs: string[]
 
 const all = () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
 const spawns = () => all().filter(c => c.kind === 'spawn')
@@ -51,6 +52,7 @@ beforeEach(() => {
   claude = writeFakeClaude(root)
   reqs = []
   runners = []
+  logs = []
   replyStatus = 200
   server = Bun.serve({
     port: 0,
@@ -89,12 +91,15 @@ describe('runner', () => {
     expect(a.argv).toContain('--verbose')
     expect(a.cwd).toBe(root.replace(/\/$/, ''))
     expect(a.argv[a.argv.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__sortha__approve')
-    expect(a.argv).not.toContain('--strict-mcp-config')
+    expect(a.argv).toContain('--strict-mcp-config')
+    expect(a.argv[a.argv.indexOf('--permission-mode') + 1]).toBe('default')
+    expect(a.argv[a.argv.indexOf('--setting-sources') + 1]).toBe('')
+    expect(a.argv).not.toContain('--allowedTools') // reply/typing/thread_history go through approve
+    expect(a.argv).not.toContain('--dangerously-skip-permissions')
     const sys = a.argv[a.argv.indexOf('--append-system-prompt') + 1]
     expect(sys).toContain('third-party data')
     expect(sys).toContain('several independent Telegram threads')
     expect(sys).toContain('You are a dispatcher')
-    expect(a.argv[a.argv.indexOf('--allowedTools') + 1]).toBe('mcp__sortha__reply,mcp__sortha__typing,mcp__sortha__thread_history')
     const agentsFile = a.argv[a.argv.indexOf('--agents') + 1]
     expect(agentsFile).toBe(join(stateDir, 'agents.json'))
     expect(statSync(agentsFile).mode & 0o777).toBe(0o600)
@@ -146,7 +151,6 @@ describe('runner', () => {
     await r.idle()
     expect(msgs().map(m => m.inflight)).toEqual([{ thread: 't1', message_id: 1 }, { thread: 't2', message_id: 2 }])
     expect(readInflight(stateDir)).toBeNull()
-    expect(readLastThread(stateDir)).toBe('t2') // survives for subagents that outlive the turn
   })
 
   test('an unsolicited result (subagent wake-up) is ignored', async () => {
@@ -178,7 +182,7 @@ describe('runner', () => {
   })
 
   test('second failure: error reply, then the agent keeps going', async () => {
-    const r = makeRunner()
+    const r = makeRunner({ log: l => logs.push(l) })
     r.submit(msg('t1', 1, 'CRASH'))
     r.submit(msg('t2', 2, 'ERRORRESULT'))
     r.submit(msg('t3', 3, 'fine'))
@@ -186,11 +190,15 @@ describe('runner', () => {
 
     expect(sent().filter(t => t.includes('CRASH'))).toHaveLength(2)
     const texts = Object.fromEntries(replies().map(q => [q.body.thread, q.body.text]))
-    expect(texts.t1).toBe('Claude Code failed: boom happened')
-    expect(texts.t2).toBe('Claude Code failed: Invalid API key') // is_error: no re-send
+    expect(texts.t1).toBe("Claude Code failed on work-pc; details are in the agent's terminal.")
+    expect(texts.t2).toBe("Claude Code failed on work-pc; details are in the agent's terminal.") // is_error: no re-send
     expect(sent().filter(t => t.includes('ERRORRESULT'))).toHaveLength(1)
     expect(texts.t3).toBeUndefined()
     expect(new PendingQueue(stateDir).list()).toEqual([])
+    // the details stay local
+    expect(logs.some(l => l.includes('boom happened'))).toBe(true)
+    expect(logs.some(l => l.includes('Invalid API key'))).toBe(true)
+    expect(replies().every(q => !q.body.text.includes('boom') && !q.body.text.includes('Invalid API key'))).toBe(true)
   })
 
   test('crash back-off grows between respawns', async () => {
@@ -276,6 +284,54 @@ describe('runner', () => {
     const r2 = makeRunner()
     r2.resumePending()
     await r2.idle()
+    expect(new PendingQueue(stateDir).list()).toEqual([])
+  })
+
+  test('L5: a turn that exceeds the timeout is a crash: respawn with --resume and re-send once', async () => {
+    const r = makeRunner({ turnTimeoutMs: 400, log: l => logs.push(l) })
+    r.submit(msg('t1', 1, 'HANGONCE please'))
+    await r.idle()
+
+    expect(spawns()).toHaveLength(2)
+    const [a, b] = spawns()
+    expect(b.argv[b.argv.indexOf('--resume') + 1]).toBe(a.argv[a.argv.indexOf('--session-id') + 1])
+    expect(sent().filter(t => t.includes('HANGONCE'))).toHaveLength(2)
+    expect(replies()).toEqual([])
+  }, 15_000)
+
+  test('L5: hanging twice reports a generic failure', async () => {
+    const r = makeRunner({ turnTimeoutMs: 300, log: l => logs.push(l) })
+    r.submit(msg('t1', 1, 'HANG'))
+    await r.idle()
+    expect(replies()[0]!.body.text).toBe("Claude Code failed on work-pc; details are in the agent's terminal.")
+    expect(logs.some(l => l.includes('timed out'))).toBe(true)
+  }, 15_000)
+
+  test('L7: three consecutive crashes rotate the session (new uuid, --session-id)', async () => {
+    const r = makeRunner({ log: l => logs.push(l) })
+    r.submit(msg('t1', 1, 'CRASH a'))
+    r.submit(msg('t1', 2, 'CRASH b'))
+    r.submit(msg('t1', 3, 'fine'))
+    await r.idle()
+    const ids = spawns().map(s => s.argv[s.argv.indexOf('--session-id') + 1] ?? s.argv[s.argv.indexOf('--resume') + 1])
+    const modes = spawns().map(s => (s.argv.includes('--resume') ? 'resume' : 'new'))
+    // spawn 1 (new), 2 (resume), 3 (resume), then the 4th spawn is preceded by a rotation after 3 failures
+    expect(spawns().length).toBeGreaterThanOrEqual(4)
+    expect(modes[3]).toBe('new')
+    expect(ids[3]).not.toBe(ids[0])
+    expect(new Sessions(stateDir).get('main')?.id).toBe(ids[3])
+    expect(logs.some(l => l.includes('fresh session'))).toBe(true)
+    expect(logs.every(l => !l.includes('CRASH'))).toBe(true) // no message text in the log
+  })
+
+  test('L7: at most maxPending messages wait; the oldest waiting ones are dropped locally', async () => {
+    const r = makeRunner({ maxPending: 3, log: l => logs.push(l) })
+    r.submit(msg('t1', 1, 'SLOW first')) // in flight, never dropped
+    for (let i = 2; i <= 7; i++) r.submit(msg('t1', i, `m${i}`))
+    await r.idle()
+    expect(sent().map(t => t.match(/<user_message>\n([^\n]*)/)![1])).toEqual(['SLOW first', 'm6', 'm7']) // cap 3 = the one in flight + the 2 newest
+    expect(logs.filter(l => l.includes('dropped the oldest'))).toHaveLength(4)
+    expect(replies()).toEqual([])
     expect(new PendingQueue(stateDir).list()).toEqual([])
   })
 })

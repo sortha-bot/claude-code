@@ -6,65 +6,81 @@ import type { Api } from '../../plugins/sortha/server/api'
 import type { Store } from '../../plugins/sortha/server/store'
 import { Tools } from '../../plugins/sortha/server/tools'
 import { Sessions } from './sessions'
-import { routePermission, type RouteOptions } from './routing'
+import { checkAgentLaunch, hardDeny, sanitize, type PolicyContext } from './policy'
+import { routePermission, type RouteOptions, type Routed } from './routing'
 
-const SUMMARY_MAX = 1000
-const WRITE_PREVIEW = 300
+/** What fits in one Telegram message (the server accepts up to 4000). Longer requests are refused, never cut. */
+export const SUMMARY_MAX = 3500
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
-/** What the user sees in Telegram for one tool call. */
+/** What the user sees in Telegram for one tool call: everything that matters, never truncated. */
 export function buildSummary(tool: string, input: unknown): string {
   const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-  let s: string
+  const diff = (e: Record<string, unknown>) => `- ${str(e.old_string)}\n+ ${str(e.new_string)}`
+  let s = ''
   switch (tool) {
     case 'Bash':
       s = str(i.command)
       break
     case 'Write':
-      s = str(i.file_path) + (str(i.content) ? '\n' + str(i.content).slice(0, WRITE_PREVIEW) : '')
+      s = str(i.file_path) + '\n' + str(i.content)
       break
     case 'Edit':
+      s = str(i.file_path) + '\n' + diff(i)
+      break
     case 'MultiEdit':
+      s = str(i.file_path) + (Array.isArray(i.edits) ? i.edits.map(e => '\n' + diff((e ?? {}) as Record<string, unknown>)).join('') : '')
+      break
     case 'NotebookEdit':
-      s = str(i.file_path) || str(i.notebook_path)
+      s = (str(i.notebook_path) || str(i.file_path)) + '\n' + str(i.new_source)
       break
     case 'WebFetch':
-      s = str(i.url)
+      s = str(i.url) + (str(i.prompt) ? '\n' + str(i.prompt) : '')
       break
-    default:
-      s = ''
   }
-  if (s === '') s = JSON.stringify(input ?? {})
-  return s.slice(0, SUMMARY_MAX)
+  if (s.trim() === '') s = JSON.stringify(input ?? {})
+  return sanitize(s)
 }
 
-export type PermissionApi = Pick<Api, 'permissionCreate' | 'permissionStatus'>
-
-/** Orchestration and Telegram-reply tools never need a button: the real work they trigger is approved on its own. */
-const AUTO_ALLOW = new Set(['Agent', 'Task', 'SendMessage', 'mcp__sortha__reply', 'mcp__sortha__typing', 'mcp__sortha__thread_history'])
+export type PermissionApi = Pick<Api, 'permissionCreate' | 'permissionStatus' | 'permissionExpire'>
 
 export type Decision = { behavior: 'allow'; updatedInput: unknown } | { behavior: 'deny'; message: string }
 
-/** Asks the user in Telegram and waits for the button. Never throws. */
+const TOO_LONG = 'Request too long to review in Telegram'
+
+/**
+ * Asks the user in Telegram and waits for the button. Never throws. Ids of requests still waiting are in `pending`
+ * (when given), so a shutdown can expire them; a request we stop waiting for is expired on the server too.
+ */
 export async function askPermission(
   api: PermissionApi,
   thread: string,
   args: { tool_name?: unknown; input?: unknown },
-  opts: { pollMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void>; agent?: string | null } = {},
+  opts: { pollMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void>; agent?: string | null; pending?: Set<string> } = {},
 ): Promise<Decision> {
   const pollMs = opts.pollMs ?? 2000
   const timeoutMs = opts.timeoutMs ?? 10 * 60_000
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)))
-  const tool = str(args.tool_name) || 'tool'
+  const rawTool = str(args.tool_name) || 'tool'
+  const tool = sanitize(rawTool)
   const input = args.input ?? {}
+
+  const body = buildSummary(rawTool, input)
+  const summary = opts.agent ? `[${opts.agent}] ${body}` : body
+  if (summary.length > SUMMARY_MAX) return { behavior: 'deny', message: TOO_LONG }
 
   let id: string
   try {
-    const summary = opts.agent ? `[${opts.agent}] ${buildSummary(tool, input)}` : buildSummary(tool, input)
-    id = await api.permissionCreate(thread, tool.slice(0, 64), summary.slice(0, SUMMARY_MAX))
+    id = await api.permissionCreate(thread, tool.slice(0, 64), summary)
   } catch {
     return { behavior: 'deny', message: 'Could not ask in Telegram' }
+  }
+  opts.pending?.add(id)
+  const giveUp = async (message: string): Promise<Decision> => {
+    await api.permissionExpire(id).catch(() => {})
+    opts.pending?.delete(id)
+    return { behavior: 'deny', message }
   }
 
   const deadline = Date.now() + timeoutMs
@@ -74,13 +90,60 @@ export async function askPermission(
     try {
       const status = await api.permissionStatus(id)
       failures = 0
-      if (status === 'allow') return { behavior: 'allow', updatedInput: input }
-      if (status === 'deny') return { behavior: 'deny', message: 'Denied in Telegram' }
+      if (status === 'allow') { opts.pending?.delete(id); return { behavior: 'allow', updatedInput: input } }
+      if (status === 'deny') { opts.pending?.delete(id); return { behavior: 'deny', message: 'Denied in Telegram' } }
+      if (status === 'expired') { opts.pending?.delete(id); return { behavior: 'deny', message: 'No answer in Telegram' } }
     } catch {
-      if (++failures >= 5) return { behavior: 'deny', message: 'Could not ask in Telegram' }
+      if (++failures >= 5) return await giveUp('Could not ask in Telegram')
     }
   }
-  return { behavior: 'deny', message: 'No answer in Telegram' }
+  return await giveUp('No answer in Telegram')
+}
+
+export type ApproveDeps = {
+  api: PermissionApi
+  policy: PolicyContext
+  route: (toolUseId: string | undefined) => Promise<Routed | null>
+  pending?: Set<string>
+  ask?: Partial<Parameters<typeof askPermission>[3]>
+}
+
+const SORTHA_TELEGRAM_TOOLS = new Set(['mcp__sortha__reply', 'mcp__sortha__typing', 'mcp__sortha__thread_history'])
+const deny = (message: string): Decision => ({ behavior: 'deny', message })
+
+/** The whole decision for one `approve` call, from the local safety rules to the Telegram button. Never throws. */
+export async function approve(args: { tool_name?: unknown; input?: unknown; tool_use_id?: unknown }, d: ApproveDeps): Promise<Decision> {
+  const tool = typeof args.tool_name === 'string' ? args.tool_name : ''
+  if (tool === '') return deny('Unknown tool')
+  const input = args.input ?? {}
+  const blocked = hardDeny(tool, input, d.policy)
+  if (blocked) return deny(blocked)
+  const allow: Decision = { behavior: 'allow', updatedInput: input }
+  const caller = () => d.route(typeof args.tool_use_id === 'string' ? args.tool_use_id : undefined)
+  const unknownCaller = deny('Could not tell which thread asked')
+
+  if (tool === 'Agent' || tool === 'Task') {
+    const bad = checkAgentLaunch(input)
+    if (bad) return deny(bad)
+    const who = await caller()
+    return who?.kind === 'dispatcher' ? allow : who ? deny('Only the dispatcher may start agents') : unknownCaller
+  }
+  if (tool === 'SendMessage') {
+    const who = await caller()
+    return who?.kind === 'dispatcher' ? allow : who ? deny('Only the dispatcher may send messages to agents') : unknownCaller
+  }
+  if (SORTHA_TELEGRAM_TOOLS.has(tool)) {
+    const who = await caller()
+    if (!who) return unknownCaller
+    const thread = str((input as Record<string, unknown>).thread)
+    return who.kind === 'dispatcher' || who.thread === thread ? allow : deny('An agent may only use its own thread')
+  }
+
+  if (buildSummary(tool, input).length > SUMMARY_MAX) return deny(TOO_LONG)
+  const who = await caller()
+  if (!who) return unknownCaller
+  if (who.thread === null) return deny('No Telegram message is being answered')
+  return await askPermission(d.api, who.thread, { tool_name: tool, input }, { agent: who.agent, pending: d.pending, ...d.ask })
 }
 
 const TOOL_NAMES = ['reply', 'typing', 'thread_history'] as const
@@ -96,6 +159,8 @@ export async function runPermissionServer(
   route: Partial<RouteOptions> & { cwd: string } = { cwd: process.cwd() },
 ): Promise<void> {
   const tools = new Tools({ api, store, hostname: hostname(), startLoop: () => {} })
+  const pending = new Set<string>()
+  const policy: PolicyContext = { cwd: route.cwd, stateDir }
   const mcp = new Server({ name: 'sortha', version: '0.2.0' }, { capabilities: { tools: {} } })
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
@@ -114,17 +179,26 @@ export async function runPermissionServer(
       return await tools.call(name, req.params.arguments)
     }
     const args = (req.params.arguments ?? {}) as { tool_name?: unknown; input?: unknown; tool_use_id?: unknown }
-    if (typeof args.tool_name === 'string' && AUTO_ALLOW.has(args.tool_name)) {
-      return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: args.input ?? {} }) }] }
-    }
-    const routed = await routePermission(typeof args.tool_use_id === 'string' ? args.tool_use_id : undefined, { stateDir, sessionId: null, ...route })
-    const decision: Decision = routed
-      ? await askPermission(api, routed.thread, args, { agent: routed.agent })
-      : { behavior: 'deny', message: 'No Telegram message is being answered' }
+    const decision = await approve(args, {
+      api,
+      policy,
+      pending,
+      route: id => routePermission(id, { stateDir, sessionId: null, ...route }),
+    })
     return { content: [{ type: 'text', text: JSON.stringify(decision) }] }
   })
+
+  // On shutdown, requests still waiting for a button are expired so their Telegram messages lose the buttons.
+  let expiring: Promise<void> | null = null
+  const expirePending = (): Promise<void> => (expiring ??= (async () => {
+    const all = Promise.allSettled([...pending].map(id => api.permissionExpire(id)))
+    await Promise.race([all, new Promise<void>(r => setTimeout(r, 3000))])
+    pending.clear()
+  })())
   const closed = new Promise<void>(resolve => { mcp.onclose = resolve })
   await mcp.connect(new StdioServerTransport())
-  process.stdin.on('end', () => process.exit(0))
+  process.stdin.on('end', () => void expirePending().finally(() => process.exit(0)))
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => void expirePending().finally(() => process.exit(0)))
   await closed
+  await expirePending()
 }

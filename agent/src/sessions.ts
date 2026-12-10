@@ -54,4 +54,12 @@ export class Sessions {
       this.save()
     }
   }
+
+  /** Replaces the session with a fresh, not yet started one (the old conversation is abandoned). */
+  rotate(thread: string): Session {
+    const s = { id: crypto.randomUUID(), started: false }
+    this.data[thread] = s
+    this.save()
+    return s
+  }
 }
