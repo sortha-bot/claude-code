@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { cwdRefusal } from '../src/cli'
 import { DeviceGuard } from '../src/device-guard'
 import { acquireLock } from '../src/lock'
-import { Store } from '../../plugins/sortha/server/store'
+import { Store } from '../src/store'
 
 let root: string
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'sortha-safety-')) })

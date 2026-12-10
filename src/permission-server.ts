@@ -2,9 +2,10 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { hostname } from 'node:os'
-import type { Api } from '../../plugins/sortha/server/api'
-import type { Store } from '../../plugins/sortha/server/store'
-import { Tools } from '../../plugins/sortha/server/tools'
+import type { Api } from './api'
+import type { Store } from './store'
+import { Tools } from './tools'
+import pkg from '../package.json'
 import { Sessions } from './sessions'
 import { checkAgentLaunch, hardDeny, sanitize, type PolicyContext } from './policy'
 import { routePermission, type RouteOptions, type Routed } from './routing'
@@ -161,7 +162,7 @@ export async function runPermissionServer(
   const tools = new Tools({ api, store, hostname: hostname(), startLoop: () => {} })
   const pending = new Set<string>()
   const policy: PolicyContext = { cwd: route.cwd, stateDir }
-  const mcp = new Server({ name: 'sortha', version: '0.2.0' }, { capabilities: { tools: {} } })
+  const mcp = new Server({ name: 'sortha', version: pkg.version }, { capabilities: { tools: {} } })
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
       {

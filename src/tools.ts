@@ -3,7 +3,7 @@ import { Api, ApiError, InvalidCode, Unauthorized } from './api'
 import { DISCONNECTED_TEXT } from './bridge'
 import type { Store, HistoryRecord } from './store'
 
-export const NOT_PAIRED = 'Not paired. Run /sortha:pair <code> first.'
+export const NOT_PAIRED = 'Not paired. Run sortha pair <CODE> first.'
 
 export type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean }
 export type ToolDef = { name: string; description: string; inputSchema: Record<string, unknown> }

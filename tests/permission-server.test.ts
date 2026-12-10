@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { Api } from '../../plugins/sortha/server/api'
+import { Api } from '../src/api'
 import { approve, askPermission, buildSummary, SUMMARY_MAX } from '../src/permission-server'
 import type { Routed } from '../src/routing'
 import type { Req } from './helpers'
@@ -114,7 +114,7 @@ describe('permission-server over stdio', () => {
     const { mkdtempSync, rmSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
-    const { Store } = await import('../../plugins/sortha/server/store')
+    const { Store } = await import('../src/store')
     const dir = mkdtempSync(join(tmpdir(), 'sortha-ps-'))
     new Store(dir).saveDevice({ token: 'tok', name: 'h' })
     const { writeInflight, clearInflight } = await import('../src/queue')
@@ -167,7 +167,7 @@ describe('permission-server over stdio', () => {
     const { mkdtempSync, rmSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
-    const { Store } = await import('../../plugins/sortha/server/store')
+    const { Store } = await import('../src/store')
     const dir = mkdtempSync(join(tmpdir(), 'sortha-ps-'))
     const store = new Store(dir)
     store.saveDevice({ token: 'tok', name: 'h' })

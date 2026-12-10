@@ -2,9 +2,9 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from '../server/store'
-import { Api } from '../server/api'
-import { Bridge, formatContent } from '../server/bridge'
+import { Store } from '../src/store'
+import { Api } from '../src/api'
+import { Bridge, formatContent } from '../src/bridge'
 
 type Req = { method: string; path: string; token: string | null; body: any }
 type Handler = (req: Req) => Response | Promise<Response>
@@ -177,7 +177,7 @@ test('401 on poll clears device, sends one system message, stops', async () => {
   await mk().run(ctl.signal)
   expect(store.loadDevice()).toBeNull()
   expect(notes).toHaveLength(1)
-  expect(notes[0]!.content).toBe('Sortha disconnected this device. Run /sortha:pair <code> to reconnect.')
+  expect(notes[0]!.content).toBe('Sortha disconnected this device. Run sortha pair <CODE> to reconnect.')
   expect(notes[0]!.meta).toEqual({ thread: 'system', new_thread: 'false', message_id: '0', stale: 'false' })
   expect(reqs).toHaveLength(1)
   expect(hubReqs).toHaveLength(0)
@@ -312,7 +312,7 @@ test('connection refused is survived with backoff', async () => {
 })
 
 test('api: pair, reply and error mapping', async () => {
-  const { InvalidCode, Unauthorized, ApiError } = await import('../server/api')
+  const { InvalidCode, Unauthorized, ApiError } = await import('../src/api')
   handler = r => {
     if (r.path === '/api/bridge/pair') {
       return r.body.code === 'GOOD' ? Response.json({ token: 'newtok' }) : Response.json({ error: 'invalid_code' }, { status: 400 })

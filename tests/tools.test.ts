@@ -2,9 +2,9 @@ import { test, expect, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from '../server/store'
-import { Api } from '../server/api'
-import { Tools, NOT_PAIRED } from '../server/tools'
+import { Store } from '../src/store'
+import { Api } from '../src/api'
+import { Tools, NOT_PAIRED } from '../src/tools'
 
 type Req = { method: string; path: string; token: string | null; body: any }
 let root: string
@@ -58,10 +58,10 @@ test('tools refuse when not paired', async () => {
     ['unpair', {}],
   ] as const) {
     const r = await tools.call(name, args)
-    expect(text(r)).toBe('Not paired. Run /sortha:pair <code> first.')
+    expect(text(r)).toBe('Not paired. Run sortha pair <CODE> first.')
     expect(r.isError).toBe(true)
   }
-  expect(NOT_PAIRED).toBe('Not paired. Run /sortha:pair <code> first.')
+  expect(NOT_PAIRED).toBe('Not paired. Run sortha pair <CODE> first.')
   expect(reqs).toHaveLength(0)
 })
 
@@ -132,7 +132,7 @@ test('reply on revoked token clears device and says so', async () => {
   handler = () => Response.json({ error: 'Unauthorized' }, { status: 401 })
   const r = await tools.call('reply', { thread: 'th', text: 'x' })
   expect(r.isError).toBe(true)
-  expect(text(r)).toContain('/sortha:pair')
+  expect(text(r)).toContain('sortha pair')
   expect(store.loadDevice()).toBeNull()
 })
 

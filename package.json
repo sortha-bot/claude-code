@@ -1,0 +1,48 @@
+{
+  "name": "sortha",
+  "version": "0.3.0",
+  "description": "Chat with Claude Code on your computer from Telegram, through the Sortha bot",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "sortha": "dist/sortha.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sortha-bot/claude-code.git"
+  },
+  "homepage": "https://github.com/sortha-bot/claude-code#readme",
+  "bugs": {
+    "url": "https://github.com/sortha-bot/claude-code/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "claude",
+    "telegram",
+    "sortha",
+    "agent",
+    "cli"
+  ],
+  "scripts": {
+    "build": "bun build src/cli.ts --target=node --outfile=dist/sortha.js --banner='#!/usr/bin/env node' && chmod +x dist/sortha.js",
+    "start": "bun src/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7",
+    "@types/bun": "latest",
+    "@types/node": "^20",
+    "typescript": "^5"
+  }
+}

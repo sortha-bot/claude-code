@@ -1,11 +1,12 @@
-#!/usr/bin/env bun
 import { realpathSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join, sep } from 'node:path'
-import { Api, InvalidCode, Unauthorized } from '../../plugins/sortha/server/api'
-import { Bridge, DISCONNECTED_TEXT } from '../../plugins/sortha/server/bridge'
-import { validateApiUrl } from '../../plugins/sortha/server/config'
-import { Store } from '../../plugins/sortha/server/store'
+import { fileURLToPath } from 'node:url'
+import { Api, InvalidCode, Unauthorized } from './api'
+import { Bridge, DISCONNECTED_TEXT } from './bridge'
+import { validateApiUrl } from './config'
+import { Store } from './store'
+import pkg from '../package.json'
 import { DeviceGuard } from './device-guard'
 import { acquireLock } from './lock'
 import { runPermissionServer } from './permission-server'
@@ -13,7 +14,20 @@ import { PendingQueue, itemId } from './queue'
 import { Runner } from './runner'
 import { Sessions } from './sessions'
 
-const USAGE = 'Usage: sortha pair <CODE> | sortha | sortha unpair'
+const USAGE = 'Usage: sortha pair <CODE> | sortha | sortha unpair | sortha --help | sortha --version'
+
+const HELP = `sortha: chat with Claude Code on this computer from Telegram
+
+Usage:
+  sortha pair <CODE>   pair this computer (send /claude to the Sortha bot for a code)
+  sortha               start the agent in the current project folder (Ctrl+C to stop)
+  sortha unpair        revoke this device and delete the local token
+  sortha --help        show this help
+  sortha --version     show the version
+
+Environment: SORTHA_API_URL (default https://api.sortha.com), SORTHA_STATE_DIR (default ~/.config/sortha)`
+
+const version = (): string => pkg.version
 
 function config(): { apiUrl: string; stateDir: string } {
   let apiUrl: string
@@ -40,6 +54,8 @@ export function cwdRefusal(cwd: string, home: string, stateDir: string): string 
 
 async function main(argv: string[]): Promise<number> {
   const [cmd, arg] = argv
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') { console.log(HELP); return 0 }
+  if (cmd === '--version' || cmd === '-v') { console.log(version()); return 0 }
   const { apiUrl, stateDir } = config()
   const store = new Store(stateDir)
   // Inside `claude`'s permission server the agent passes the hash of its device token: a swapped device.json is not used.
@@ -59,7 +75,7 @@ async function main(argv: string[]): Promise<number> {
         console.error(err instanceof InvalidCode ? 'Invalid or expired code. Send /claude to the bot for a new one.' : 'Could not reach Sortha. Try again.')
         return 1
       }
-      console.log(`Paired as ${hostname()}. Run "sortha" in a project folder to start.`)
+      console.log(`Paired as ${hostname()}. Run "npx sortha" in a project folder to start.`)
       return 0
     }
     case 'unpair': {
@@ -103,7 +119,7 @@ async function serve(store: Store, apiUrl: string, stateDir: string): Promise<nu
   }
   const lock = acquireLock(stateDir)
   if ('heldBy' in lock) {
-    console.error(`Another sortha agent is already running (pid ${lock.heldBy}) with this state folder. Stop it first. Do not run the old "sortha" channel plugin at the same time either.`)
+    console.error(`Another sortha agent is already running (pid ${lock.heldBy}) with this state folder. Stop it first.`)
     return 1
   }
   try {
@@ -135,7 +151,7 @@ async function run(device: { token: string; name: string }, store: Store, apiUrl
     apiUrl,
     stateDir,
     deviceHash: guard.hash,
-    self: { command: process.execPath, args: [realpathSync(process.argv[1]!)] },
+    self: { command: process.execPath, args: [realpathSync(process.argv[1]!)] }, // `node <this script> permission-server`
   })
   process.on('SIGINT', () => ctl.abort())
   process.on('SIGTERM', () => ctl.abort())
@@ -164,4 +180,11 @@ async function run(device: { token: string; name: string }, store: Store, apiUrl
   return disconnected || tokenChanged ? 1 : 0
 }
 
-if (import.meta.main) process.exit(await main(process.argv.slice(2)))
+/** True when this file is the script being run (not imported by a test). Works under node and bun, also through the npm bin symlink. */
+function isEntry(): boolean {
+  const entry = process.argv[1]
+  if (!entry) return false
+  try { return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false }
+}
+
+if (isEntry()) process.exit(await main(process.argv.slice(2)))

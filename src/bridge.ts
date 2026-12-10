@@ -4,7 +4,7 @@ import type { Store } from './store'
 
 export type Notify = (content: string, meta: Record<string, string>) => Promise<void>
 
-export const DISCONNECTED_TEXT = 'Sortha disconnected this device. Run /sortha:pair <code> to reconnect.'
+export const DISCONNECTED_TEXT = 'Sortha disconnected this device. Run sortha pair <CODE> to reconnect.'
 
 /**
  * Every field here comes from a third party (or from the user's forwarded content): angle brackets are

@@ -1,7 +1,9 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ApiError, type Api } from '../../plugins/sortha/server/api'
+import { createInterface } from 'node:readline'
+import { ApiError, type Api } from './api'
 import { AGENTS, DISPATCHER_INSTRUCTIONS } from './prompt'
 import { clearInflight, writeInflight, type PendingItem, type PendingQueue } from './queue'
 import type { Sessions } from './sessions'
@@ -41,7 +43,7 @@ type TurnOutcome =
   | { kind: 'aborted' }
 
 type Live = {
-  proc: ReturnType<typeof Bun.spawn>
+  proc: ChildProcessWithoutNullStreams
   stderr: string
   exited: Promise<void>
 }
@@ -117,7 +119,7 @@ export class Runner {
     this.stopped = true
     const live = this.live
     if (live) {
-      try { void (live.proc.stdin as any)?.end?.() } catch { /* already closed */ }
+      try { live.proc.stdin.end() } catch { /* already closed */ }
       let timer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([live.exited, new Promise<void>(r => { timer = setTimeout(r, this.o.stopWaitMs ?? 5000) })])
       clearTimeout(timer)
@@ -235,47 +237,35 @@ export class Runner {
       '--setting-sources', '',
       '--permission-prompt-tool', 'mcp__sortha__approve',
     ]
-    let proc: ReturnType<typeof Bun.spawn>
+    let proc: ChildProcessWithoutNullStreams
     try {
-      proc = Bun.spawn([this.o.claudeBin ?? 'claude', ...args], {
-        cwd: this.o.cwd,
-        env: process.env,
-        stdin: 'pipe',
-        stdout: 'pipe',
-        stderr: 'pipe',
-      })
+      proc = spawn(this.o.claudeBin ?? 'claude', args, { cwd: this.o.cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] })
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return { kind: 'missing' }
       return { kind: 'failed', message: firstLine(String((err as Error)?.message ?? err)) || 'could not start' }
     }
 
+    // A missing binary is reported asynchronously as an 'error' event ('spawn' fires once it started).
+    const started = await new Promise<NodeJS.ErrnoException | null>(resolve => {
+      proc.once('spawn', () => resolve(null))
+      proc.once('error', err => resolve(err))
+    })
+    if (started) {
+      if (started.code === 'ENOENT') return { kind: 'missing' }
+      return { kind: 'failed', message: firstLine(String(started.message ?? started)) || 'could not start' }
+    }
+
     const live: Live = { proc, stderr: '', exited: Promise.resolve() }
-    const readStdout = async () => {
-      const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader()
-      const dec = new TextDecoder()
-      let buf = ''
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buf += dec.decode(value, { stream: true })
-        let nl: number
-        while ((nl = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, nl).trim()
-          buf = buf.slice(nl + 1)
-          if (line) this.onEvent(line)
-        }
-      }
-    }
-    const readStderr = async () => {
-      const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader()
-      const dec = new TextDecoder()
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done) break
-        live.stderr = (live.stderr + dec.decode(value, { stream: true })).slice(-4000)
-      }
-    }
-    live.exited = Promise.all([readStdout().catch(() => {}), readStderr().catch(() => {}), proc.exited]).then(([, , code]) => {
+    proc.stdin.on('error', () => { /* a dead process: its exit handler resolves the turn as crashed */ })
+    proc.on('error', () => { /* after start: the close handler reports it */ })
+    const stdoutDone = new Promise<void>(resolve => {
+      const rl = createInterface({ input: proc.stdout, crlfDelay: Infinity })
+      rl.on('line', raw => { const line = raw.trim(); if (line) this.onEvent(line) })
+      rl.on('close', resolve)
+    })
+    proc.stderr.setEncoding('utf8')
+    proc.stderr.on('data', (d: string) => { live.stderr = (live.stderr + d).slice(-4000) })
+    const exitCode = new Promise<number | null>(resolve => proc.once('close', code => resolve(code)))
+    live.exited = Promise.all([stdoutDone, exitCode]).then(([, code]) => {
       if (this.live === live) this.live = null
       const done = this.turnDone
       if (done) {
@@ -314,15 +304,13 @@ export class Runner {
         // A hung turn is a crash: the exit handler reports it and the normal respawn/re-send rule applies.
         this.timedOut.add(live)
         live.proc.kill()
-        setTimeout(() => { try { live.proc.kill(9) } catch { /* gone */ } }, 5000).unref?.()
+        setTimeout(() => { try { live.proc.kill('SIGKILL') } catch { /* gone */ } }, 5000).unref?.()
       }, this.o.turnTimeoutMs ?? 10 * 60_000)
       writeInflight(this.o.stateDir, { thread: item.thread, message_id: item.message_id })
       const content = `<telegram thread="${safeAttr(item.thread)}" new_thread="${item.new_thread ? 'true' : 'false'}">\n${item.content}\n</telegram>`
       const line = JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n'
       try {
-        const stdin = live.proc.stdin as any
-        stdin.write(line)
-        void stdin.flush?.()
+        live.proc.stdin.write(line)
       } catch {
         // a dead process: its exit handler resolves the turn as crashed
       }

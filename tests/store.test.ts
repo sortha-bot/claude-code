@@ -2,7 +2,7 @@ import { test, expect, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, rmSync, statSync, readdirSync, utimesSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store, type HistoryRecord } from '../server/store'
+import { Store, type HistoryRecord } from '../src/store'
 
 let dir: string
 let store: Store

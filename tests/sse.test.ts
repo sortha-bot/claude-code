@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { parseSse, newSseState } from '../server/sse'
+import { parseSse, newSseState } from '../src/sse'
 
 test('parseSse handles split chunks and comments', () => {
   let st = newSseState()

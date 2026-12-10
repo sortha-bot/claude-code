@@ -1,6 +1,6 @@
 import { test, expect, afterEach } from 'bun:test'
-import { validateApiUrl } from '../server/config'
-import { Api } from '../server/api'
+import { validateApiUrl } from '../src/config'
+import { Api } from '../src/api'
 
 const realFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = realFetch })
