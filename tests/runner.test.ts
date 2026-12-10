@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Api } from '../src/api'
 import { PendingQueue, readInflight } from '../src/queue'
-import { Runner } from '../src/runner'
+import { AUTO_UNAVAILABLE, Runner } from '../src/runner'
+import { parseMode } from '../src/cli'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { Sessions } from '../src/sessions'
 import { msg, writeFakeClaude, type Req } from './helpers'
 
@@ -74,6 +76,82 @@ afterEach(() => {
   runners.forEach(r => r.dispose())
   server.stop(true)
   rmSync(root, { recursive: true, force: true })
+})
+
+const settingsOf = (argv: string[]) => JSON.parse(argv[argv.indexOf('--settings') + 1] ?? 'null')
+
+describe('permission modes', () => {
+  function withHome(allow: string[]): string {
+    const home = join(root, 'home')
+    mkdirSync(join(home, '.claude'), { recursive: true })
+    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow, deny: ['Bash(rm:*)'] } }))
+    return home
+  }
+  const modeOf = (argv: string[]) => argv[argv.indexOf('--permission-mode') + 1]
+
+  test('ask (default): permission-mode default, safe allow rules and deny rules carried', async () => {
+    const r = makeRunner({ homeDir: withHome(['Bash(git status)', 'Agent']) })
+    r.submit(msg('t1', 1, 'hi'))
+    await r.idle()
+    const [a] = spawns()
+    expect(modeOf(a.argv)).toBe('default')
+    const perms = settingsOf(a.argv).permissions
+    expect(perms.allow).toEqual(['Bash(git status)'])
+    expect(perms.deny).toContain('Bash(rm:*)')
+    expect(perms.deny).toContain(`Edit(/${join(root, '.claude')}/**)`)
+  })
+
+  test('edits: acceptEdits, allow and deny carried', async () => {
+    const r = makeRunner({ mode: 'edits', homeDir: withHome(['Bash(git status)']) })
+    r.submit(msg('t1', 1, 'hi'))
+    await r.idle()
+    const [a] = spawns()
+    expect(modeOf(a.argv)).toBe('acceptEdits')
+    expect(settingsOf(a.argv).permissions.allow).toEqual(['Bash(git status)'])
+    expect(settingsOf(a.argv).permissions.deny).toContain(`Write(/${join(root, '.claude')}/**)`)
+  })
+
+  test('auto: permission-mode auto, protected deny rules but no allow rules', async () => {
+    const r = makeRunner({ mode: 'auto', homeDir: withHome(['Bash(git status)']) })
+    r.submit(msg('t1', 1, 'hi'))
+    await r.idle()
+    const [a] = spawns()
+    expect(modeOf(a.argv)).toBe('auto')
+    const perms = settingsOf(a.argv).permissions
+    expect(perms.allow).toBeUndefined()
+    expect(perms.deny).toContain('Bash(rm:*)')
+    expect(perms.deny).toContain(`Edit(/${join(root, '.claude')}/**)`)
+    expect(perms.deny).toContain('Bash(sortha pair:*)')
+  })
+
+  test('auto refused by claude at startup: reported once, no restart, message stays pending', async () => {
+    const fatal: string[] = []
+    const r = makeRunner({ mode: 'auto', homeDir: withHome([]), onFatal: m => fatal.push(m) })
+    r.submit(msg('t1', 1, 'AUTOREFUSED'))
+    await r.idle()
+    expect(fatal).toEqual([AUTO_UNAVAILABLE])
+    expect(spawns()).toHaveLength(1)
+    expect(replies()).toHaveLength(0)
+    expect(new PendingQueue(stateDir).list()).toHaveLength(1)
+  })
+
+  test('the same startup error outside auto mode is an ordinary crash', async () => {
+    const fatal: string[] = []
+    const r = makeRunner({ mode: 'edits', homeDir: withHome([]), onFatal: m => fatal.push(m) })
+    r.submit(msg('t1', 1, 'AUTOREFUSED'))
+    await r.idle()
+    expect(fatal).toEqual([])
+    expect(spawns().length).toBeGreaterThan(1)
+  })
+
+  test('CLI: --edits / --auto / nothing; both flags, repeats and unknown flags are usage errors', () => {
+    expect(parseMode([])).toBe('ask')
+    expect(parseMode(['--edits'])).toBe('edits')
+    expect(parseMode(['--auto'])).toBe('auto')
+    expect(parseMode(['--edits', '--auto'])).toBeNull()
+    expect(parseMode(['--auto', '--auto'])).toBeNull()
+    expect(parseMode(['--yolo'])).toBeNull()
+  })
 })
 
 describe('runner', () => {

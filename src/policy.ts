@@ -24,7 +24,7 @@ export function resolveReal(p: string, cwd: string, home: string): string {
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep)
 
 /** Files and folders a remotely driven Claude must never write: its own configuration, hooks, credentials and the agent's state. */
-function protectedRoots(c: PolicyContext): { dirs: string[]; files: string[] } {
+export function protectedPaths(c: PolicyContext): { dirs: string[]; files: string[] } {
   const home = c.home ?? homedir()
   const dirs = [join(c.cwd, '.claude'), join(home, '.claude'), c.stateDir, join(home, '.ssh'), join(home, '.config', 'fish')]
   const files = [join(c.cwd, '.mcp.json'), join(home, '.claude.json'), ...['.bashrc', '.zshrc', '.profile', '.bash_profile', '.zprofile', '.bash_login', '.zshenv'].map(f => join(home, f))]
@@ -36,7 +36,7 @@ const inGitHooks = (p: string): boolean => /(^|\/)\.git\/hooks(\/|$)/.test(p.spl
 
 export function isProtectedPath(path: string, c: PolicyContext): boolean {
   const home = c.home ?? homedir()
-  const { dirs, files } = protectedRoots(c)
+  const { dirs, files } = protectedPaths(c)
   for (const p of new Set([resolve(c.cwd, path.startsWith('~') ? join(home, path.slice(1)) : path), resolveReal(path, c.cwd, home)])) {
     if (dirs.some(d => within(p, d)) || files.includes(p) || inGitHooks(p)) return true
   }

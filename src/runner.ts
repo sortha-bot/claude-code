@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ApiError, type Api } from './api'
-import { collectDenyRules, denySettingsArgs } from './deny-rules'
+import { collectAllowRules, collectDenyRules, protectedDenyRules, sessionSettingsArgs, type Mode } from './settings-rules'
 import { AGENTS, DISPATCHER_INSTRUCTIONS } from './prompt'
 import { clearInflight, writeInflight, type PendingItem, type PendingQueue } from './queue'
 import type { Sessions } from './sessions'
@@ -17,8 +17,12 @@ export type RunnerOptions = {
   sessions: Sessions
   /** Folder `claude` runs in. */
   cwd: string
-  /** Home dir for reading ~/.claude/settings.json deny rules (tests). */
+  /** Home dir for reading ~/.claude/settings.json rules (tests). */
   homeDir?: string
+  /** ask: every action asks in Telegram (default); edits: file edits in the folder run without asking; auto: Claude Code's own classifier decides, no buttons. */
+  mode?: Mode
+  /** Called once when the agent cannot go on (e.g. auto mode is not available); the runner has stopped taking turns. */
+  onFatal?: (message: string) => void
   deviceName: string
   apiUrl: string
   stateDir: string
@@ -48,10 +52,15 @@ type TurnOutcome =
 type Live = {
   proc: ChildProcessWithoutNullStreams
   stderr: string
+  startedAt: number
+  sawResult: boolean
   exited: Promise<void>
 }
 
 const SESSION_KEY = 'main'
+const PERMISSION_MODES: Record<Mode, string> = { ask: 'default', edits: 'acceptEdits', auto: 'auto' }
+const EARLY_EXIT_MS = 10_000 // an exit this soon after the start, before any result, is a startup failure
+export const AUTO_UNAVAILABLE = 'Auto mode is not available for this Claude account. Run without --auto.'
 const MAX_SENDS = 2 // the first try plus one re-send after a crash
 const ROTATE_AFTER_FAILURES = 3 // consecutive crashes before the session is replaced by a fresh one
 
@@ -214,6 +223,24 @@ export class Runner {
     return file
   }
 
+  private mode(): Mode {
+    return this.o.mode ?? 'ask'
+  }
+
+  private settingsArgs(): string[] {
+    const { cwd, homeDir, stateDir } = this.o
+    return sessionSettingsArgs({
+      mode: this.mode(),
+      allow: collectAllowRules(cwd, homeDir).rules,
+      deny: [...collectDenyRules(cwd, homeDir), ...protectedDenyRules({ cwd, stateDir, home: homeDir })],
+    })
+  }
+
+  /** True when claude died right at the start of an auto-mode run with an error that names the mode. */
+  private autoRefused(live: Live): boolean {
+    return this.mode() === 'auto' && !live.sawResult && Date.now() - live.startedAt < EARLY_EXIT_MS && /auto/i.test(live.stderr)
+  }
+
   /** The live process, or a fresh one (after a back-off if the previous one failed). */
   private async ensureLive(): Promise<Live | { kind: 'missing' } | { kind: 'failed'; message: string }> {
     if (this.live) return this.live
@@ -236,10 +263,10 @@ export class Runner {
       '--mcp-config', this.mcpConfig(session.id),
       // Only Claude Code's defaults plus the sortha server: no user/project settings (allow rules, hooks, plugins) or other MCP servers.
       '--strict-mcp-config',
-      '--permission-mode', 'default',
+      '--permission-mode', PERMISSION_MODES[this.mode()],
       '--setting-sources', '',
-      // ...except the user's/project's deny rules, which only take permissions away.
-      ...denySettingsArgs(collectDenyRules(this.o.cwd, this.o.homeDir)),
+      // ...except the deny rules (user's, project's and our protected paths, which also hold when claude does not ask us) and the safe allow rules.
+      ...this.settingsArgs(),
       '--permission-prompt-tool', 'mcp__sortha__approve',
     ]
     let proc: ChildProcessWithoutNullStreams
@@ -259,7 +286,7 @@ export class Runner {
       return { kind: 'failed', message: firstLine(String(started.message ?? started)) || 'could not start' }
     }
 
-    const live: Live = { proc, stderr: '', exited: Promise.resolve() }
+    const live: Live = { proc, stderr: '', startedAt: Date.now(), sawResult: false, exited: Promise.resolve() }
     proc.stdin.on('error', () => { /* a dead process: its exit handler resolves the turn as crashed */ })
     proc.on('error', () => { /* after start: the close handler reports it */ })
     const stdoutDone = new Promise<void>(resolve => {
@@ -273,6 +300,13 @@ export class Runner {
     live.exited = Promise.all([stdoutDone, exitCode]).then(([, code]) => {
       if (this.live === live) this.live = null
       const done = this.turnDone
+      if (this.autoRefused(live) && !this.stopped) {
+        this.stopped = true
+        this.turnDone = null
+        this.o.onFatal?.(AUTO_UNAVAILABLE)
+        done?.({ kind: 'aborted' }) // stays pending; no restart loop
+        return
+      }
       if (done) {
         this.turnDone = null
         this.failures++
@@ -289,6 +323,7 @@ export class Runner {
     if (!ev || typeof ev !== 'object') return
     this.o.sessions.markStarted(SESSION_KEY) // claude is running with this id: later spawns resume it
     if (ev.type !== 'result') return
+    if (this.live) this.live.sawResult = true
     const done = this.turnDone
     if (!done) return
     this.turnDone = null

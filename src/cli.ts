@@ -12,15 +12,18 @@ import { acquireLock } from './lock'
 import { runPermissionServer } from './permission-server'
 import { PendingQueue, itemId } from './queue'
 import { Runner } from './runner'
+import { collectAllowRules, type Mode } from './settings-rules'
 import { Sessions } from './sessions'
 
-const USAGE = 'Usage: sortha pair <CODE> | sortha | sortha unpair | sortha --help | sortha --version'
+const USAGE = 'Usage: sortha pair <CODE> | sortha [--edits | --auto] | sortha unpair | sortha --help | sortha --version'
 
 const HELP = `sortha: chat with Claude Code on this computer from Telegram
 
 Usage:
   sortha pair <CODE>   pair this computer (send /claude to the Sortha bot for a code)
   sortha               start the agent in the current project folder (Ctrl+C to stop)
+    --edits            file edits in this folder run without asking; commands still ask
+    --auto             no buttons: Claude Code's auto mode decides (its safety classifier). Protected files stay blocked.
   sortha unpair        revoke this device and delete the local token
   sortha --help        show this help
   sortha --version     show the version
@@ -50,6 +53,13 @@ export function cwdRefusal(cwd: string, home: string, stateDir: string): string 
   if (c === real(home)) return 'Refusing to run in your home directory. Start sortha in a project folder.'
   if (state === c || state.startsWith(c.endsWith(sep) ? c : c + sep)) return `Refusing to run in ${c}: it contains the Sortha state folder (${state}). Start sortha in a project folder.`
   return null
+}
+
+/** @returns the mode for `sortha [--edits | --auto]`, or null when the arguments are not valid (both flags, repeats, unknown flags). */
+export function parseMode(args: string[]): Mode | null {
+  if (args.length === 0) return 'ask'
+  if (args.length > 1) return null
+  return args[0] === '--edits' ? 'edits' : args[0] === '--auto' ? 'auto' : null
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -97,15 +107,15 @@ async function main(argv: string[]): Promise<number> {
       }) // serves until claude closes stdin
       return 0
     }
-    case undefined:
-      return await serve(store, apiUrl, stateDir)
-    default:
-      console.error(USAGE)
-      return 2
+    default: {
+      const mode = cmd === undefined || cmd.startsWith('--') ? parseMode(argv) : null
+      if (mode === null) { console.error(USAGE); return 2 }
+      return await serve(store, apiUrl, stateDir, mode)
+    }
   }
 }
 
-async function serve(store: Store, apiUrl: string, stateDir: string): Promise<number> {
+async function serve(store: Store, apiUrl: string, stateDir: string, mode: Mode): Promise<number> {
   const device = store.loadDevice()
   if (!device) {
     console.error('Not paired. Send /claude to the Sortha bot, then run: sortha pair <CODE>')
@@ -123,17 +133,21 @@ async function serve(store: Store, apiUrl: string, stateDir: string): Promise<nu
     return 1
   }
   try {
-    return await run(device, store, apiUrl, stateDir, cwd)
+    return await run(device, store, apiUrl, stateDir, cwd, mode)
   } finally {
     lock.release()
   }
 }
 
-async function run(device: { token: string; name: string }, store: Store, apiUrl: string, stateDir: string, cwd: string): Promise<number> {
-  console.log(`Sortha agent: ${device.name} → ${apiUrl}, folder ${cwd}. Ctrl+C to stop.`)
+async function run(device: { token: string; name: string }, store: Store, apiUrl: string, stateDir: string, cwd: string, mode: Mode): Promise<number> {
+  console.log(`Sortha agent: ${device.name} → ${apiUrl}, folder ${cwd}, mode ${mode}. Ctrl+C to stop.`)
+  const { ignored } = collectAllowRules(cwd)
+  if (mode !== 'auto' && ignored.length > 0) console.log(`Ignored allow rules (not safe remotely): ${ignored.join(', ')}`)
+  if (mode === 'auto') console.log("Auto mode: no Telegram buttons. Claude Code's classifier decides what runs; protected files and your deny rules still apply.")
   const ctl = new AbortController()
   let disconnected = false
   let tokenChanged = false
+  let fatal = false
   const guard = DeviceGuard.fromCurrent(() => store.loadDevice(), () => {
     tokenChanged = true
     console.error('sortha: device.json changed while the agent was running (re-paired or edited). Stopping; start sortha again.')
@@ -151,6 +165,8 @@ async function run(device: { token: string; name: string }, store: Store, apiUrl
     apiUrl,
     stateDir,
     deviceHash: guard.hash,
+    mode,
+    onFatal: message => { fatal = true; console.error(message); ctl.abort() },
     self: { command: process.execPath, args: [realpathSync(process.argv[1]!)] }, // `node <this script> permission-server`
   })
   process.on('SIGINT', () => ctl.abort())
@@ -177,7 +193,7 @@ async function run(device: { token: string; name: string }, store: Store, apiUrl
   // Unanswered messages stay in pending.jsonl and are re-run on the next start.
   await runner.stop()
   runner.dispose()
-  return disconnected || tokenChanged ? 1 : 0
+  return disconnected || tokenChanged || fatal ? 1 : 0
 }
 
 /** True when this file is the script being run (not imported by a test). Works under node and bun, also through the npm bin symlink. */
