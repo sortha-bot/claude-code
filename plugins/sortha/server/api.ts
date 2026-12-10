@@ -106,6 +106,18 @@ export class Api {
     await this.authed('POST', '/api/bridge/typing', { thread })
   }
 
+  /** Asks the user (Telegram buttons) whether Claude may use a tool; returns the request id. */
+  async permissionCreate(thread: string, toolName: string, summary: string): Promise<string> {
+    const json = await this.authed('POST', '/api/bridge/permissions', { thread, tool_name: toolName, summary })
+    if (typeof json?.id !== 'string') throw new ApiError(201)
+    return json.id
+  }
+
+  async permissionStatus(id: string): Promise<'pending' | 'allow' | 'deny'> {
+    const json = await this.authed('GET', `/api/bridge/permissions/${encodeURIComponent(id)}`)
+    return json?.status === 'allow' || json?.status === 'deny' ? json.status : 'pending'
+  }
+
   async unpair(): Promise<void> {
     await this.authed('DELETE', '/api/bridge/device')
   }
