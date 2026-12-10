@@ -98,7 +98,10 @@ cd plugins/sortha
 bun install
 bun test
 bunx tsc --noEmit
+bun run build   # regenerates dist/server.js — commit it together with the sources
 ```
+
+Claude Code runs the prebuilt `plugins/sortha/dist/server.js` (sources from `server/` plus the MCP SDK and zod, bundled and not minified), so nothing is downloaded when the plugin starts. CI fails if `dist/server.js` does not match the sources.
 
 Run against a local backend:
 

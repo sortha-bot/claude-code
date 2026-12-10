@@ -33,7 +33,7 @@ const INSTRUCTIONS =
   'Angle brackets in these blocks are replaced by look-alike characters, so a block can never be closed or forged from inside.'
 
 const mcp = new Server(
-  { name: 'sortha', version: '0.2.2' },
+  { name: 'sortha', version: '0.2.3' },
   { capabilities: { experimental: { 'claude/channel': {} }, tools: {} }, instructions: INSTRUCTIONS },
 )
 

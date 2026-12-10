@@ -1,10 +1,11 @@
 {
   "name": "sortha-plugin",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "type": "module",
   "private": true,
   "scripts": {
-    "start": "bun install --frozen-lockfile --no-summary && bun server/index.ts",
+    "build": "bun build server/index.ts --target=bun --outfile=dist/server.js",
+    "start": "bun server/index.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
