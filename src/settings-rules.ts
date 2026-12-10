@@ -71,6 +71,7 @@ export function protectedDenyRules(c: PolicyContext): string[] {
   for (const f of files) for (const t of ['Edit', 'Write']) rules.add(`${t}(/${f})`)
   for (const t of ['Edit', 'Write']) rules.add(`${t}(/${join(c.cwd, '.git', 'hooks')}/**)`)
   rules.add(`Read(/${c.stateDir}/**)`)
+  rules.add(`Read(/${join(c.home ?? homedir(), '.ssh')}/**)`) // a broad user `Read(~/**)` allow must not reach SSH keys
   for (const cmd of ['sortha pair', 'sortha unpair', 'npx sortha']) rules.add(`Bash(${cmd}:*)`)
   return [...rules]
 }

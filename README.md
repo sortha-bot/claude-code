@@ -33,6 +33,25 @@ Telegram ──▶ Sortha bot ──▶ api.sortha.com ──(wake-up ping)─�
 
 Keep that terminal open: while it runs, your messages to the bot go to Claude Code. Ctrl+C stops it; messages not yet answered are kept and handled on the next start.
 
+### Modes: how often Claude asks
+
+| Command | What runs without a button |
+|---|---|
+| `npx sortha` | reading and searching files, your own allow rules (see below), and what you allowed «in this thread» |
+| `npx sortha --edits` | the above plus file edits inside the folder; shell commands still ask |
+| `npx sortha --auto` | Claude Code's auto mode decides with its safety classifier, there are **no** buttons at all. It runs what you ask for directly, including destructive commands, so use it only if you already work in auto mode. If your account or organisation does not allow auto mode, the agent says so and exits. |
+
+In every mode protected files (below) and your deny rules stay blocked.
+
+**Your allow rules.** `permissions.allow` from `~/.claude/settings.json` and the project's uncommitted `.claude/settings.local.json` is carried over (the committed `.claude/settings.json` is not: anyone who can push to the repo could put `Bash(*)` there). Only plain tools are kept (`Bash(...)`, `Read`, `Edit`, `Write`, `WebFetch`, `WebSearch`, `Glob`, `Grep`, ...); `Agent`, `Task`, `SendMessage`, MCP tools and a blanket `Bash`/`Bash(*)` are ignored and listed at start. Not used in `--auto`. Restart `sortha` after changing them.
+
+**«Allow in this thread».** Requests that can be scoped get a third button. It covers, for the rest of that thread only (and until `sortha` restarts):
+- read-only commands with plain arguments inside the folder (`ls`, `cat`, `grep`, `git status`, `git log`, `git diff`, `npm test`, ...), whatever their arguments;
+- any other command only as the exact same command line;
+- file edits inside the folder; fetches from the same host; other tools by name.
+
+Chained, piped, redirected or substituted commands (`&&`, `|`, `>`, `$(...)`) never get this button.
+
 Other commands: `sortha unpair`, `sortha --help`, `sortha --version`.
 
 ## How threads and subagents work
@@ -45,10 +64,10 @@ The Sortha server keeps a message only until the agent acknowledges it, and drop
 
 Notifications, quotes, forwarded messages and file names are written by other people, so they reach Claude wrapped in labelled blocks with angle brackets neutralised, as data and not instructions. On top of that:
 
-- **Defaults-only session.** Claude runs with Claude Code's defaults only: `--setting-sources ""`, `--strict-mcp-config` and `--permission-mode default`. Your user/project settings, allow rules, hooks, plugins and other MCP servers are intentionally **not** loaded for this remotely driven session. The one exception is **deny rules**: `permissions.deny` from `~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json` is carried over (and nothing else from those files), so rules like `Bash(rm:*)` keep blocking without asking. Restart `sortha` after changing them.
+- **Defaults-only session.** Claude runs with `--setting-sources ""` and `--strict-mcp-config` (permission mode `default`, `acceptEdits` with `--edits`, `auto` with `--auto`). Your hooks, plugins, other MCP servers and other settings are intentionally **not** loaded for this remotely driven session. Carried over: **deny rules** (`permissions.deny` from `~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json`) and the safe subset of your **allow rules** described above. Restart `sortha` after changing them.
 - **Auto-allowed:** only what Claude Code's default mode allows without asking (reading and searching files) plus Sortha's own plumbing: the dispatcher starting `sortha-thread` agents and a thread's agent using `reply`/`typing`/`thread_history` for its own thread. Everything else asks.
-- **Always needs a button.** Every other tool call (Bash, writes and edits, web fetches, ...) is confirmed with Allow/Deny buttons in Telegram, shown in full (never truncated; a request too long for one message is refused). Control, bidi and zero-width characters are shown as `\u{XXXX}`. Unanswered requests expire after 10 minutes (and on stop): the Telegram message gets "Expired" and loses its buttons.
-- **Blocked without a button:** writes to `.claude/`, `~/.claude/`, the Sortha state folder, `.git/hooks/`, `.mcp.json`, `~/.ssh/` and shell startup files; shell commands touching the state folder or running `sortha pair`/`unpair`; any `*__pair`/`*__unpair` tool. This is defence in depth, not a sandbox: do not approve commands you do not understand.
+- **Always needs a button** (except in `--edits` for file edits and in `--auto`, see Modes). Every other tool call (Bash, writes and edits, web fetches, ...) is confirmed with Allow/Deny buttons in Telegram, shown in full (never truncated; a request too long for one message is refused). Control, bidi and zero-width characters are shown as `\u{XXXX}`. Unanswered requests expire after 10 minutes (and on stop): the Telegram message gets "Expired" and loses its buttons.
+- **Blocked without a button, in every mode:** writes to `.claude/`, `~/.claude/`, the Sortha state folder, `.git/hooks/`, `.mcp.json`, `~/.ssh/` and shell startup files; shell commands touching the state folder or running `sortha pair`/`unpair`; any `*__pair`/`*__unpair` tool; reading the state folder and `~/.ssh/`. These are also passed to Claude as deny rules, so they hold when Claude does not ask (allow rules, `--edits`, `--auto`). This is defence in depth, not a sandbox: do not approve commands you do not understand.
 - **Thread isolation.** Only the dispatcher starts `sortha-thread` agents, and an agent can reply only in its own thread; a request that cannot be tied to a thread via the transcripts is denied.
 - **Run only in trusted folders.** Claude gets write access to the folder, and anyone who can message your bot can drive it. The agent refuses to start in `/`, your home folder, or a folder containing its state folder. It holds `agent.lock` in the state folder (one agent per state folder) and stops if `device.json` changes while it runs.
 - **Limits.** If Claude Code crashes 3 times in a row the session is replaced by a fresh one; at most 200 unanswered messages are kept (the oldest are dropped with a warning in the terminal). A turn running longer than 10 minutes is killed and retried once. Failures are reported to Telegram only generically; details go to the agent's terminal.

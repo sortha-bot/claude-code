@@ -47,7 +47,7 @@ describe('deny rules', () => {
     for (const r of [
       'Edit(//work/proj/.claude/**)', 'Write(//work/proj/.claude/**)', 'Edit(//home/u/.claude/**)', 'Write(//home/u/.ssh/**)',
       'Edit(//work/proj/.mcp.json)', 'Write(//home/u/.bashrc)', 'Edit(//work/proj/.git/hooks/**)', 'Write(//work/proj/.git/hooks/**)',
-      'Read(//home/u/.config/sortha/**)', 'Bash(sortha pair:*)', 'Bash(sortha unpair:*)', 'Bash(npx sortha:*)',
+      'Read(//home/u/.config/sortha/**)', 'Read(//home/u/.ssh/**)', 'Bash(sortha pair:*)', 'Bash(sortha unpair:*)', 'Bash(npx sortha:*)',
     ]) expect(rules).toContain(r)
     expect(new Set(rules).size).toBe(rules.length)
   })
