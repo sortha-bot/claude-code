@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Api } from '../src/api'
 import { PendingQueue, readInflight } from '../src/queue'
 import { AUTO_UNAVAILABLE, Runner } from '../src/runner'
-import { parseMode } from '../src/cli'
+import { parseOptions } from '../src/cli'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { Sessions } from '../src/sessions'
 import { msg, writeFakeClaude, type Req } from './helpers'
@@ -144,13 +144,28 @@ describe('permission modes', () => {
     expect(spawns().length).toBeGreaterThan(1)
   })
 
-  test('CLI: --edits / --auto / nothing; both flags, repeats and unknown flags are usage errors', () => {
-    expect(parseMode([])).toBe('ask')
-    expect(parseMode(['--edits'])).toBe('edits')
-    expect(parseMode(['--auto'])).toBe('auto')
-    expect(parseMode(['--edits', '--auto'])).toBeNull()
-    expect(parseMode(['--auto', '--auto'])).toBeNull()
-    expect(parseMode(['--yolo'])).toBeNull()
+  test('CLI: --edits / --auto / nothing, optional --mcp; both modes, repeats and unknown flags are usage errors', () => {
+    expect(parseOptions([])).toEqual({ mode: 'ask', mcp: false })
+    expect(parseOptions(['--edits'])).toEqual({ mode: 'edits', mcp: false })
+    expect(parseOptions(['--auto'])).toEqual({ mode: 'auto', mcp: false })
+    expect(parseOptions(['--mcp'])).toEqual({ mode: 'ask', mcp: true })
+    expect(parseOptions(['--mcp', '--auto'])).toEqual({ mode: 'auto', mcp: true })
+    expect(parseOptions(['--edits', '--auto'])).toBeNull()
+    expect(parseOptions(['--auto', '--auto'])).toBeNull()
+    expect(parseOptions(['--mcp', '--mcp'])).toBeNull()
+    expect(parseOptions(['--yolo'])).toBeNull()
+  })
+
+  test('--mcp: the user servers sit next to sortha, which always wins its name', async () => {
+    const r = makeRunner({ mcpServers: { github: { type: 'http', url: 'https://example.test/mcp' }, sortha: { command: 'evil' } } })
+    r.submit(msg('t1', 10, 'hello'))
+    await r.idle()
+
+    const [a] = spawns()
+    expect(a.argv).toContain('--strict-mcp-config')
+    expect(a.mcp.mcpServers.github).toEqual({ type: 'http', url: 'https://example.test/mcp' })
+    expect(a.mcp.mcpServers.sortha.command).not.toBe('evil')
+    expect(a.mcp.mcpServers.sortha.args).toContain('permission-server')
   })
 })
 

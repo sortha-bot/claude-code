@@ -1,6 +1,6 @@
 {
   "name": "sortha",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Chat with Claude Code on your computer from Telegram, through the Sortha bot",
   "type": "module",
   "license": "MIT",

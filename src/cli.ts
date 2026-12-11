@@ -14,8 +14,9 @@ import { PendingQueue, itemId } from './queue'
 import { Runner } from './runner'
 import { collectAllowRules, type Mode } from './settings-rules'
 import { Sessions } from './sessions'
+import { collectUserMcpServers } from './user-mcp'
 
-const USAGE = 'Usage: sortha pair <CODE> | sortha [--edits | --auto] | sortha unpair | sortha --help | sortha --version'
+const USAGE = 'Usage: sortha pair <CODE> | sortha [--edits | --auto] [--mcp] | sortha unpair | sortha --help | sortha --version'
 
 const HELP = `sortha: chat with Claude Code on this computer from Telegram
 
@@ -24,6 +25,8 @@ Usage:
   sortha               start the agent in the current project folder (Ctrl+C to stop)
     --edits            file edits in this folder run without asking; commands still ask
     --auto             no buttons: Claude Code's auto mode decides (its safety classifier). Protected files stay blocked.
+    --mcp              also load your MCP servers from ~/.claude.json (user and local scope, not the project's .mcp.json);
+                       their tool calls ask in Telegram like any other (not in --auto)
   sortha unpair        revoke this device and delete the local token
   sortha --help        show this help
   sortha --version     show the version
@@ -55,11 +58,14 @@ export function cwdRefusal(cwd: string, home: string, stateDir: string): string 
   return null
 }
 
-/** @returns the mode for `sortha [--edits | --auto]`, or null when the arguments are not valid (both flags, repeats, unknown flags). */
-export function parseMode(args: string[]): Mode | null {
-  if (args.length === 0) return 'ask'
-  if (args.length > 1) return null
-  return args[0] === '--edits' ? 'edits' : args[0] === '--auto' ? 'auto' : null
+export type ServeOptions = { mode: Mode; mcp: boolean }
+
+/** @returns the options for `sortha [--edits | --auto] [--mcp]`, or null when the arguments are not valid (both modes, repeats, unknown flags). */
+export function parseOptions(args: string[]): ServeOptions | null {
+  if (new Set(args).size !== args.length) return null
+  const modes = args.filter(a => a === '--edits' || a === '--auto')
+  if (modes.length > 1 || args.some(a => a !== '--edits' && a !== '--auto' && a !== '--mcp')) return null
+  return { mode: modes[0] === '--edits' ? 'edits' : modes[0] === '--auto' ? 'auto' : 'ask', mcp: args.includes('--mcp') }
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -108,14 +114,14 @@ async function main(argv: string[]): Promise<number> {
       return 0
     }
     default: {
-      const mode = cmd === undefined || cmd.startsWith('--') ? parseMode(argv) : null
-      if (mode === null) { console.error(USAGE); return 2 }
-      return await serve(store, apiUrl, stateDir, mode)
+      const options = cmd === undefined || cmd.startsWith('--') ? parseOptions(argv) : null
+      if (options === null) { console.error(USAGE); return 2 }
+      return await serve(store, apiUrl, stateDir, options)
     }
   }
 }
 
-async function serve(store: Store, apiUrl: string, stateDir: string, mode: Mode): Promise<number> {
+async function serve(store: Store, apiUrl: string, stateDir: string, options: ServeOptions): Promise<number> {
   const device = store.loadDevice()
   if (!device) {
     console.error('Not paired. Send /claude to the Sortha bot, then run: sortha pair <CODE>')
@@ -133,14 +139,20 @@ async function serve(store: Store, apiUrl: string, stateDir: string, mode: Mode)
     return 1
   }
   try {
-    return await run(device, store, apiUrl, stateDir, cwd, mode)
+    return await run(device, store, apiUrl, stateDir, cwd, options)
   } finally {
     lock.release()
   }
 }
 
-async function run(device: { token: string; name: string }, store: Store, apiUrl: string, stateDir: string, cwd: string, mode: Mode): Promise<number> {
+async function run(device: { token: string; name: string }, store: Store, apiUrl: string, stateDir: string, cwd: string, { mode, mcp }: ServeOptions): Promise<number> {
   console.log(`Sortha agent: ${device.name} → ${apiUrl}, folder ${cwd}, mode ${mode}. Ctrl+C to stop.`)
+  const mcpServers = mcp ? collectUserMcpServers(cwd) : null
+  if (mcpServers) {
+    const names = Object.keys(mcpServers.servers)
+    console.log(names.length > 0 ? `Your MCP servers: ${names.join(', ')}` : 'No MCP servers found in ~/.claude.json (user or local scope).')
+    if (mcpServers.skipped.length > 0) console.log(`Skipped MCP servers (reserved names): ${mcpServers.skipped.join(', ')}`)
+  }
   const { ignored } = collectAllowRules(cwd)
   if (mode !== 'auto' && ignored.length > 0) console.log(`Ignored allow rules (not safe remotely): ${ignored.join(', ')}`)
   if (mode === 'auto') console.log("Auto mode: no Telegram buttons. Claude Code's classifier decides what runs; protected files and your deny rules still apply.")
@@ -166,6 +178,7 @@ async function run(device: { token: string; name: string }, store: Store, apiUrl
     stateDir,
     deviceHash: guard.hash,
     mode,
+    mcpServers: mcpServers?.servers,
     onFatal: message => { fatal = true; console.error(message); ctl.abort() },
     self: { command: process.execPath, args: [realpathSync(process.argv[1]!)] }, // `node <this script> permission-server`
   })

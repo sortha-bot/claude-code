@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { ApiError, type Api } from './api'
 import { collectAllowRules, collectDenyRules, protectedDenyRules, sessionSettingsArgs, type Mode } from './settings-rules'
 import { AGENTS, DISPATCHER_INSTRUCTIONS } from './prompt'
+import type { McpServers } from './user-mcp'
 import { clearInflight, writeInflight, type PendingItem, type PendingQueue } from './queue'
 import type { Sessions } from './sessions'
 
@@ -21,6 +22,8 @@ export type RunnerOptions = {
   homeDir?: string
   /** ask: every action asks in Telegram (default); edits: file edits in the folder run without asking; auto: Claude Code's own classifier decides, no buttons. */
   mode?: Mode
+  /** The user's own MCP servers (`sortha --mcp`), added next to the sortha server; their tool calls ask like any other. */
+  mcpServers?: McpServers
   /** Called once when the agent cannot go on (e.g. auto mode is not available); the runner has stopped taking turns. */
   onFatal?: (message: string) => void
   deviceName: string
@@ -206,6 +209,8 @@ export class Runner {
     const file = join(this.configDir, 'mcp.json')
     writeFileSync(file, JSON.stringify({
       mcpServers: {
+        ...this.o.mcpServers,
+        // Last, so it always wins: it answers the permission prompts.
         sortha: {
           command: this.o.self.command,
           args: [...this.o.self.args, 'permission-server'],
@@ -261,7 +266,8 @@ export class Runner {
       '--append-system-prompt', DISPATCHER_INSTRUCTIONS,
       '--agents', this.agentsFile(),
       '--mcp-config', this.mcpConfig(session.id),
-      // Only Claude Code's defaults plus the sortha server: no user/project settings (allow rules, hooks, plugins) or other MCP servers.
+      // Only Claude Code's defaults plus the sortha server (and with --mcp the user's own servers): no user/project settings
+      // (allow rules, hooks, plugins) and no other MCP servers (the project's .mcp.json, plugin servers).
       '--strict-mcp-config',
       '--permission-mode', PERMISSION_MODES[this.mode()],
       '--setting-sources', '',
