@@ -22,7 +22,10 @@ export type RunnerOptions = {
   homeDir?: string
   /** ask: every action asks in Telegram (default); edits: file edits in the folder run without asking; auto: Claude Code's own classifier decides, no buttons. */
   mode?: Mode
-  /** The user's own MCP servers (`sortha --mcp`), added next to the sortha server; their tool calls ask like any other. */
+  /**
+   * `sortha --mcp`: the user's own and plugin MCP servers, added next to the sortha server; also turns off
+   * `--strict-mcp-config` so claude.ai connectors load. Undefined without --mcp. Their tool calls ask like any other.
+   */
   mcpServers?: McpServers
   /** Called once when the agent cannot go on (e.g. auto mode is not available); the runner has stopped taking turns. */
   onFatal?: (message: string) => void
@@ -266,9 +269,11 @@ export class Runner {
       '--append-system-prompt', DISPATCHER_INSTRUCTIONS,
       '--agents', this.agentsFile(),
       '--mcp-config', this.mcpConfig(session.id),
-      // Only Claude Code's defaults plus the sortha server (and with --mcp the user's own servers): no user/project settings
-      // (allow rules, hooks, plugins) and no other MCP servers (the project's .mcp.json, plugin servers).
-      '--strict-mcp-config',
+      // Only Claude Code's defaults plus the sortha server: no user/project settings (allow rules, hooks, plugins) and no
+      // other MCP servers. With --mcp the user's and plugins' servers come in through --mcp-config, and strict mode is
+      // dropped so the claude.ai connectors of the signed-in account connect too; `--setting-sources ""` still keeps the
+      // project's .mcp.json (and plugins) out (checked with Claude Code 2.1.345).
+      ...(this.o.mcpServers === undefined ? ['--strict-mcp-config'] : []),
       '--permission-mode', PERMISSION_MODES[this.mode()],
       '--setting-sources', '',
       // ...except the deny rules (user's, project's and our protected paths, which also hold when claude does not ask us) and the safe allow rules.

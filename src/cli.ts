@@ -14,7 +14,8 @@ import { PendingQueue, itemId } from './queue'
 import { Runner } from './runner'
 import { collectAllowRules, type Mode } from './settings-rules'
 import { Sessions } from './sessions'
-import { collectUserMcpServers } from './user-mcp'
+import { collectPluginMcpServers } from './plugin-mcp'
+import { collectUserMcpServers, type McpServers } from './user-mcp'
 
 const USAGE = 'Usage: sortha pair <CODE> | sortha [--edits | --auto] [--mcp] | sortha unpair | sortha --help | sortha --version'
 
@@ -25,7 +26,8 @@ Usage:
   sortha               start the agent in the current project folder (Ctrl+C to stop)
     --edits            file edits in this folder run without asking; commands still ask
     --auto             no buttons: Claude Code's auto mode decides (its safety classifier). Protected files stay blocked.
-    --mcp              also load your MCP servers from ~/.claude.json (user and local scope, not the project's .mcp.json);
+    --mcp              also load your MCP servers: ~/.claude.json (user and local scope), your enabled plugins' servers
+                       and your claude.ai connectors (never the project's .mcp.json);
                        their tool calls ask in Telegram like any other (not in --auto)
   sortha unpair        revoke this device and delete the local token
   sortha --help        show this help
@@ -147,11 +149,18 @@ async function serve(store: Store, apiUrl: string, stateDir: string, options: Se
 
 async function run(device: { token: string; name: string }, store: Store, apiUrl: string, stateDir: string, cwd: string, { mode, mcp }: ServeOptions): Promise<number> {
   console.log(`Sortha agent: ${device.name} → ${apiUrl}, folder ${cwd}, mode ${mode}. Ctrl+C to stop.`)
-  const mcpServers = mcp ? collectUserMcpServers(cwd) : null
-  if (mcpServers) {
-    const names = Object.keys(mcpServers.servers)
-    console.log(names.length > 0 ? `Your MCP servers: ${names.join(', ')}` : 'No MCP servers found in ~/.claude.json (user or local scope).')
-    if (mcpServers.skipped.length > 0) console.log(`Skipped MCP servers (reserved names): ${mcpServers.skipped.join(', ')}`)
+  let mcpServers: McpServers | undefined
+  if (mcp) {
+    const own = collectUserMcpServers(cwd)
+    const plugins = collectPluginMcpServers(cwd)
+    mcpServers = { ...plugins.servers, ...own.servers }
+    const ownNames = Object.keys(own.servers)
+    const pluginNames = Object.keys(plugins.servers)
+    console.log(ownNames.length > 0 ? `Your MCP servers: ${ownNames.join(', ')}` : 'No MCP servers found in ~/.claude.json (user or local scope).')
+    if (pluginNames.length > 0) console.log(`Plugin MCP servers: ${pluginNames.join(', ')}`)
+    console.log('claude.ai connectors of your account are available too (if you use them).')
+    if (own.skipped.length > 0) console.log(`Skipped MCP servers (reserved names): ${own.skipped.join(', ')}`)
+    if (plugins.skipped.length > 0) console.log(`Skipped plugin MCP servers (need plugin options): ${plugins.skipped.join(', ')}`)
   }
   const { ignored } = collectAllowRules(cwd)
   if (mode !== 'auto' && ignored.length > 0) console.log(`Ignored allow rules (not safe remotely): ${ignored.join(', ')}`)
@@ -178,7 +187,7 @@ async function run(device: { token: string; name: string }, store: Store, apiUrl
     stateDir,
     deviceHash: guard.hash,
     mode,
-    mcpServers: mcpServers?.servers,
+    mcpServers,
     onFatal: message => { fatal = true; console.error(message); ctl.abort() },
     self: { command: process.execPath, args: [realpathSync(process.argv[1]!)] }, // `node <this script> permission-server`
   })

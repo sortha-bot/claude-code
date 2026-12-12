@@ -156,16 +156,25 @@ describe('permission modes', () => {
     expect(parseOptions(['--yolo'])).toBeNull()
   })
 
-  test('--mcp: the user servers sit next to sortha, which always wins its name', async () => {
+  test('--mcp: the user servers sit next to sortha, which always wins its name; strict mode is off for claude.ai connectors', async () => {
     const r = makeRunner({ mcpServers: { github: { type: 'http', url: 'https://example.test/mcp' }, sortha: { command: 'evil' } } })
     r.submit(msg('t1', 10, 'hello'))
     await r.idle()
 
     const [a] = spawns()
-    expect(a.argv).toContain('--strict-mcp-config')
+    expect(a.argv).not.toContain('--strict-mcp-config')
+    expect(a.argv[a.argv.indexOf('--setting-sources') + 1]).toBe('')
     expect(a.mcp.mcpServers.github).toEqual({ type: 'http', url: 'https://example.test/mcp' })
     expect(a.mcp.mcpServers.sortha.command).not.toBe('evil')
     expect(a.mcp.mcpServers.sortha.args).toContain('permission-server')
+  })
+
+  test('--mcp with no servers found still turns strict mode off', async () => {
+    const r = makeRunner({ mcpServers: {} })
+    r.submit(msg('t1', 10, 'hello'))
+    await r.idle()
+
+    expect(spawns()[0].argv).not.toContain('--strict-mcp-config')
   })
 })
 
